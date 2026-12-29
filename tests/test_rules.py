@@ -119,6 +119,12 @@ class BadInput(unittest.TestCase):
         self.assertEqual(len(book.warnings), 2)
         self.assertEqual(book.contacts["Avery Stone"].email, "avery.stone@corvane.example")
 
+    def test_saving_again_keeps_the_earlier_change_log(self):
+        first = rules.export(rules.load(changed(lambda wb: None)), [{"action": "Day one", "items": [], "detail": "x"}])
+        second = rules.export(rules.load(first), [{"action": "Day two", "items": [], "detail": "y"}])
+        log = openpyxl.load_workbook(io.BytesIO(second))["Change log"]
+        self.assertEqual([row[0].value for row in log], ["What happened", "Day one", "Day two"])
+
     def test_saving_leaves_untouched_cells_alone(self):
         book = rules.load(changed(lambda wb: wb["Register"].__setitem__("K11", "=DATE(2026,12,1)")))
         saved = openpyxl.load_workbook(io.BytesIO(rules.export(book, [])))

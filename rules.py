@@ -8,6 +8,7 @@ from dataclasses import dataclass, field, asdict
 from datetime import date, datetime, timedelta
 
 import openpyxl
+from openpyxl.styles.numbers import is_date_format
 
 REGISTER_COLUMNS = [
     "Item ID", "Project", "Item", "Type", "Owed by", "Organisation", "Party type", "Email",
@@ -379,7 +380,7 @@ def export(book: Book, log: list[dict]) -> bytes:
                 continue  # only touch cells that changed, so formulas and unreadable text stay as they were
             cell = sheet.cell(i.row, header[name])
             _put(cell, value)
-            if isinstance(value, date):
+            if isinstance(value, date) and not is_date_format(cell.number_format):
                 cell.number_format = "yyyy-mm-dd"
     sheet = wb["Contacts"]
     header = _columns(sheet)
@@ -397,9 +398,10 @@ def export(book: Book, log: list[dict]) -> bytes:
         sheet.cell(cell.row if cell else sheet.max_row + 1, 1, name)
         sheet.cell(cell.row if cell else sheet.max_row, 2, value)
     if "Change log" in wb.sheetnames:
-        del wb["Change log"]
-    sheet = wb.create_sheet("Change log")
-    sheet.append(["What happened", "Items", "Details"])
+        sheet = wb["Change log"]        # from an earlier save, so add to it
+    else:
+        sheet = wb.create_sheet("Change log")
+        sheet.append(["What happened", "Items", "Details"])
     for entry in log:
         sheet.append([_safe(entry["action"]), _safe(", ".join(entry["items"])), _safe(entry["detail"])])
     for column, width in (("A", 26), ("B", 30), ("C", 90)):

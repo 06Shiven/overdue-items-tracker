@@ -10,6 +10,7 @@ import secrets
 import socket
 import sys
 import threading
+import time
 from dataclasses import asdict
 from datetime import date
 from functools import wraps
@@ -40,6 +41,7 @@ class State:
     skipped: set[str] = set()      # people the manager chose not to chase this time
     undo: list[str] = []           # how things were before each of the last 20 decisions
     save_failed = False
+    answers = 0                    # numbers every answer, so the page can ignore one that arrives late
     version = 0                    # goes up with every new file, so late AI answers can't land in the wrong one
 
 
@@ -177,15 +179,16 @@ def undoable(action):
 
 
 def snapshot():
+    state.answers = max(state.answers + 1, time.time_ns() // 1_000_000)
     if state.book is None:
-        return jsonify(loaded=False)
+        return jsonify(loaded=False, answer=state.answers)
     data = rules.describe(state.book)
     current = {p["to_email"].lower(): signature(p) for p in data["plans"]}
     for key in [k for k, d in state.drafts.items() if current.get(k) != d["signature"]]:
         del state.drafts[key]      # the facts changed, so the draft is out of date
     if request.method == "POST":
         save()
-    return jsonify(loaded=True, work=state.work, filename=state.filename, drafts=state.drafts, log=state.log, skipped=sorted(state.skipped),
+    return jsonify(loaded=True, answer=state.answers, work=state.work, filename=state.filename, drafts=state.drafts, log=state.log, skipped=sorted(state.skipped),
                    ai_off=bool(ai.switched_off), ai_key=ai.has_key(), can_undo=undo_label(), autosaved=app.config["AUTOSAVE"] is not None and not state.save_failed, **data)
 
 
@@ -279,10 +282,11 @@ def settings():
 
 @app.post("/api/ai")
 def ai_switch():
-    ai.switched_off.clear()
-    if sent().get("off"):
-        ai.switched_off.update({"gemini", "groq"})
+    off = bool(sent().get("off"))
     with lock:
+        ai.switched_off.clear()
+        if off:
+            ai.switched_off.update({"gemini", "groq"})
         return snapshot()
 
 
@@ -292,13 +296,15 @@ def draft():
     with lock:
         plan, version = find_plan(email), state.version
         people, titles = names_and_titles(book())
+        state.skipped.discard(email.lower())
     result = ai.write_email(plan, people, titles)
     review = (ai.review_email(result["subject"], result["body"], plan, result["model"]) if result["ai"]
               else {"ran": False, "model": None, "unsupported": []})
     with lock:
         if state.version != version:
             raise Problem("A new file was loaded while this was being written.", 409)
-        state.skipped.discard(email.lower())
+        if email.lower() in state.skipped:
+            return snapshot()          # skipped while this was being written, and the person decides
         state.drafts[email.lower()] = {**result, "problems": [], "review": review, "edited": False,
                                        "signature": signature(plan)}
         return snapshot()

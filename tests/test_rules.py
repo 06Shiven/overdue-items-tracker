@@ -1,8 +1,10 @@
 """Rules, file handling and the web server. No AI and no internet needed."""
+import http.client
 import io
 import sys
 import tempfile
 import unittest
+import urllib.error
 from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -122,6 +124,21 @@ class BadInput(unittest.TestCase):
         saved = openpyxl.load_workbook(io.BytesIO(rules.export(book, [])))
         self.assertEqual(saved["Register"]["K11"].value, "=DATE(2026,12,1)")
 
+    def test_nobody_is_copied_on_their_own_escalation(self):
+        def edit(wb):
+            for row in wb["Contacts"].iter_rows(min_row=2):
+                if row[0].value == "Avery Stone":
+                    row[4].value, row[5].value = "Avery Stone", row[3].value
+        plan = next(p for p in rules.plan_emails(rules.load(changed(edit))) if p["to_name"] == "Avery Stone")
+        self.assertIsNone(plan["cc"])
+
+    def test_a_reminder_date_without_a_count_is_held(self):
+        def edit(wb):
+            wb["Register"]["N2"], wb["Register"]["O2"] = None, datetime(2026, 12, 28)
+            wb["Register"]["K2"] = datetime(2026, 12, 20)
+        book = rules.load(changed(edit))
+        self.assertEqual(rules.stage(book.item("OI-001"), book), rules.NEEDS_FIX)
+
     def test_duplicate_id_is_flagged(self):
         book = rules.load(changed(lambda wb: wb["Register"].__setitem__("A4", "OI-001")))
         self.assertIsNotNone(book.item("OI-001 (row 4)"))
@@ -138,6 +155,10 @@ class Server(unittest.TestCase):
 
     def tearDown(self):
         ai.switched_off.clear()
+
+    def same(self, one, other):
+        """Every answer has its own number. Everything else must match."""
+        self.assertEqual({**one, "answer": 0}, {**other, "answer": 0})
 
     def post(self, path, body):
         return self.web.post(path, json=body, headers={"X-Chaser": "1"})
@@ -206,7 +227,7 @@ class Server(unittest.TestCase):
             before = self.post("/api/draft", {"email": "tara.nguyen@ourcompany.example"}).get_json()
             server.state.book, server.state.drafts, server.state.log = None, {}, []    # as if the tool was closed
             self.assertTrue(server.restore())
-            self.assertEqual(self.web.get("/api/state").get_json(), before)
+            self.same(self.web.get("/api/state").get_json(), before)
             self.assertEqual(self.web.get("/api/export").status_code, 200)
             self.assertFalse(self.post("/api/reset", {}).get_json()["loaded"])
             self.assertFalse(server.restore())
@@ -224,7 +245,7 @@ class Server(unittest.TestCase):
             with self.subTest(path):
                 before = self.web.get("/api/state").get_json()
                 self.assertEqual(self.post(path, body).status_code, 200)
-                self.assertEqual(self.post("/api/undo", {}).get_json(), before)
+                self.same(self.post("/api/undo", {}).get_json(), before)
         self.assertEqual(self.post("/api/undo", {}).status_code, 409)
         self.assertEqual(self.post("/api/received", {"id": "OI-010"}).status_code, 409)    # already received
         self.assertEqual(self.post("/api/undo", {}).status_code, 409)                       # so nothing to undo
@@ -241,6 +262,40 @@ class Server(unittest.TestCase):
         with patch.object(ai, "review_email", lambda *_: found):
             self.assertEqual(self.post("/api/draft/review", {"email": mail}).get_json()["drafts"][mail]["review"], found)
 
+    def test_typed_text_never_becomes_a_formula(self):
+        self.post("/api/escalation", {"person": "Omar Haddad", "name": "=2+2", "email": "x@y.example"})
+        saved = openpyxl.load_workbook(io.BytesIO(self.web.get("/api/export").data))
+        self.assertEqual([c.value for sheet in saved for row in sheet for c in row if c.data_type == "f"], [])
+
+    def test_skipping_while_the_ai_writes_is_respected(self):
+        email = "tara.nguyen@ourcompany.example"
+
+        def slow(plan, *_):
+            self.post("/api/skip", {"email": email})
+            return {**ai.template_email(plan), "model": ai.TEMPLATE, "ai": False, "history": []}
+        with patch.object(ai, "write_email", slow):
+            answer = self.post("/api/draft", {"email": email}).get_json()
+        self.assertIn(email, answer["skipped"])
+        self.assertNotIn(email, answer["drafts"])
+
+    def test_no_internet_or_a_refused_key_never_makes_you_wait(self):
+        plan = rules.plan_emails(server.state.book)[0]
+        for error in (urllib.error.URLError("offline"), urllib.error.HTTPError("u", 401, "no", {}, None), http.client.IncompleteRead(b"")):
+            with self.subTest(repr(error)), patch.dict("os.environ", {"GEMINI_API_KEY": "x", "GROQ_API_KEY": "x"}), \
+                    patch.dict(ai._resting, clear=True), patch.object(ai, "_post", side_effect=error) as post, patch.object(ai.time, "sleep") as sleep:
+                self.assertEqual(ai.write_email(plan, set(), set())["model"], ai.TEMPLATE)
+                self.assertEqual(post.call_count, len(ai.WRITERS))
+                sleep.assert_not_called()
+        ai._hopeless.clear()
+
+    def test_env_file_encodings(self):
+        for encoding in ("utf-8", "utf-8-sig", "utf-16"):
+            with self.subTest(encoding), tempfile.TemporaryDirectory() as folder, patch.dict("os.environ"):
+                path = Path(folder) / ".env"
+                path.write_text("CHASER_TEST=abc", encoding=encoding)
+                ai.load_env(path)
+                self.assertEqual(ai.os.environ.pop("CHASER_TEST", None), "abc")
+
     def test_hidden_characters_cannot_break_saving(self):
         self.post("/api/reply/apply", {"id": "OI-002", "kind": "other", "quote": "bell \x07 and half an emoji \ud83d"})
         self.assertEqual(self.web.get("/api/export").status_code, 200)
@@ -249,7 +304,7 @@ class Server(unittest.TestCase):
         before = self.web.get("/api/state").get_json()
         with patch.object(rules, "describe", side_effect=rules.BadFile("no")):
             self.assertEqual(self.post("/api/load?sample=1", {}).status_code, 400)
-        self.assertEqual(self.web.get("/api/state").get_json(), before)
+        self.same(self.web.get("/api/state").get_json(), before)
 
     def test_changed_rules_are_kept_in_the_saved_file(self):
         self.post("/api/settings", {"gap_days": 10, "escalate_after": 3, "heads_up_days": 5})

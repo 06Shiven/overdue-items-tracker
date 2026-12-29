@@ -1,6 +1,7 @@
 """Everything that talks to an AI model: writing emails, a second-model fact check, and reading replies."""
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -22,7 +23,9 @@ TEMPLATE = "Template, no AI"
 
 def load_env(path: Path = Path(__file__).with_name(".env")) -> None:
     if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
+        raw = path.read_bytes()    # Windows tools save text in several encodings
+        text = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig", errors="replace")
+        for line in text.splitlines():
             key, found, value = line.partition("=")
             if found and value.strip() and not key.strip().startswith("#"):
                 os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
@@ -43,7 +46,15 @@ class AIUnavailable(RuntimeError):
     pass
 
 
+def _rest(model: str, seconds: float, hopeless: bool = False) -> None:
+    with _lock:
+        _resting[model] = time.time() + seconds
+        (_hopeless.add if hopeless else _hopeless.discard)(model)
+
+
 _resting: dict[str, float] = {}   # model -> time it may be tried again
+_hopeless: set[str] = set()       # resting models that a short wait won't bring back: no internet, or a refused key
+_busy_count: dict[str, int] = {}  # "too many requests" answers in a row
 _lock = threading.Lock()
 switched_off: set[str] = set()    # providers turned off on purpose, to show the fallback
 
@@ -95,6 +106,8 @@ def ask(provider: str, model: str, system: str, prompt: str, schema: dict, tempe
         result = json.loads(text)
         if not isinstance(result, dict):
             raise ValueError
+        with _lock:
+            _busy_count.pop(model, None)
         return result
     except urllib.error.HTTPError as error:
         if error.code in (429, 500, 502, 503):
@@ -102,26 +115,31 @@ def ask(provider: str, model: str, system: str, prompt: str, schema: dict, tempe
                 pause = float(error.headers.get("Retry-After") or 0)
             except ValueError:
                 pause = 0
-            with _lock:
-                _resting[model] = time.time() + (pause + 0.5 if pause else 20 if error.code == 429 else 10)
+            if error.code == 429:   # without a stated wait, double it each time: the day's free calls may be used up
+                with _lock:
+                    _busy_count[model] = _busy_count.get(model, 0) + 1
+                    pause = pause or min(20 * 2 ** (_busy_count[model] - 1), 600)
+            _rest(model, pause + 0.5 if pause else 10)
         elif error.code == 400:    # it sometimes returns broken JSON, and usually manages it a moment later
-            with _lock:
-                _resting[model] = time.time() + 2
+            _rest(model, 2)
+        else:                      # a refused key or a model that's gone
+            _rest(model, 60, hopeless=True)
         raise AIUnavailable(f"{model}: error {error.code}") from None
-    except (urllib.error.URLError, TimeoutError, OSError):
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
+        _rest(model, 15, hopeless=True)
         raise AIUnavailable(f"{model}: no connection or too slow") from None
     except (KeyError, IndexError, TypeError, ValueError):
-        with _lock:
-            _resting[model] = time.time() + 2
+        _rest(model, 2)
         raise AIUnavailable(f"{model}: unusable answer") from None
 
 
 def wait_for_slot(models: list[tuple[str, str]], budget: float) -> float:
     """Free plans limit calls per minute. Sleeps until a model is free, and returns the seconds used, or 0 if it's not worth it."""
     usable = [m for p, m in models if p not in switched_off and os.environ.get(f"{p.upper()}_API_KEY")]
-    if not usable:
-        return 0
     with _lock:
+        usable = [m for m in usable if m not in _hopeless]
+        if not usable:
+            return 0
         pause = max(1.0, min(_resting.get(m, 0) for m in usable) - time.time())
     if pause > budget:
         return 0

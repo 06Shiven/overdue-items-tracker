@@ -19,7 +19,7 @@ function h(tag, props = {}, ...children) {
     if (value === false || value == null) continue;
     if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
     else if (key === "class") node.className = value;
-    else if (key === "value") node.value = value;
+    else if (key === "value") { node.value = value; if (tag === "input") node.defaultValue = value; }
     else node.setAttribute(key, value === true ? "" : value);
   }
   node.append(...children.flat().filter(c => c != null && c !== false));
@@ -50,15 +50,20 @@ async function call(path, body) {
     answer = await response.json();
   } catch { throw new Error(stop.signal.aborted ? "That took too long, so the page stopped waiting. Try again." : "The tool's server isn't answering. Is it still running?"); }
   finally { clearTimeout(timer); }
-  if (!response.ok) throw new Error(answer.error || "Something went wrong.");
+  if (!response.ok) {
+    if (response.status === 409) setTimeout(refresh);    // something changed, perhaps in another tab, so show how things are now
+    throw new Error(answer.error || "Something went wrong.");
+  }
   return answer;
 }
+function take(answer) { if (!(answer.answer < data.answer)) data = answer; }   // answers can arrive out of order
+async function refresh() { try { take(await call("/api/state")); render(); } catch { /* the first message already said what went wrong */ } }
 const running = new Set();
 async function act(path, body, done) {
   const same = path + (body instanceof FormData ? "" : JSON.stringify(body));
   if (running.has(same)) return false;   // a double click is one click
   running.add(same);
-  try { data = await call(path, body); if (done) toast(done); render(); return true; }
+  try { take(await call(path, body)); if (done) toast(done); render(); return true; }
   catch (error) { toast(error.message, true); return false; }
   finally { running.delete(same); }
 }
@@ -86,7 +91,7 @@ async function loadFile(file) {
 }
 function clearPage() {
   tab = "overdue"; approved = chosen = compare = null; reply = { person: "", text: "", result: null, busy: false };
-  find = { text: "", step: "", sort: "late" };
+  find = { text: "", step: "", sort: "late" }; progress = null; busy.clear();
   for (const key of Object.keys(edits)) delete edits[key];
 }
 
@@ -102,7 +107,7 @@ function render() {
   const undo = document.getElementById("undo");
   undo.hidden = !data.can_undo; undo.title = data.can_undo ? `Undo: ${data.can_undo}` : "";
   if (!data.loaded) document.getElementById("fileline").textContent = "Finds what's overdue, drafts one reminder per person, and waits for your approval.";
-  if (!data.loaded) { history.replaceState(null, "", location.pathname); main.replaceChildren(emptyView()); return; }
+  if (!data.loaded) { shown = ""; history.replaceState(null, "", location.pathname); main.replaceChildren(emptyView()); return; }
   if (location.hash !== "#" + tab) history[location.hash ? "pushState" : "replaceState"](null, "", "#" + tab);   // so Back changes tabs
   remember();
   document.getElementById("fileline").textContent = `${data.filename}. Today is treated as ${day(data.settings.today)}. ${data.autosaved ? "Changes are saved on this computer." : "Changes aren't being saved. Use Save updated Excel."}`;
@@ -114,7 +119,26 @@ function render() {
     ["reply", "Read a reply"], ["log", `Log (${data.log.length})`], ["results", "Test results"]];
   tabs.replaceChildren(...list.map(([id, label]) => h("button", { type: "button", "aria-current": String(tab === id),
     onclick: () => { tab = id; render(); } }, label)));
+  const typing = noteTyping();
   main.replaceChildren(...{ overdue: overdueView, emails: emailsView, fix: fixView, reply: replyView, log: logView, results: resultsView }[tab]().filter(Boolean));
+  const now = tab + (tab === "emails" ? chosen : "");
+  if (shown === now) typing();
+  shown = now;
+}
+// The page is redrawn after every change. This puts back what was being typed, the cursor and the focus.
+let shown = "";
+function noteTyping() {
+  const at = document.activeElement, inside = main.contains(at), label = at.textContent;
+  const typed = [...main.querySelectorAll("input[id]")].filter(i => i.value !== i.defaultValue).map(i => [i.id, i.value, i.defaultValue]);
+  const range = inside && at.id && [at.selectionStart, at.selectionEnd, at.scrollTop];
+  const twins = () => [...main.querySelectorAll("button")].filter(b => b.textContent === label), place = inside && !at.id ? twins().indexOf(at) : -1;
+  return () => {
+    for (const [id, value, before] of typed) { const box = document.getElementById(id); if (box && box.defaultValue === before) box.value = value; }
+    const again = !inside ? null : at.id ? document.getElementById(at.id) : twins()[place];
+    if (!again) return;
+    again.focus({ preventScroll: true });
+    if (range && range[0] != null) { try { again.setSelectionRange(range[0], range[1]); again.scrollTop = range[2]; } catch { /* this kind of box has no cursor position */ } }
+  };
 }
 
 function emptyView() {
@@ -155,7 +179,7 @@ function overdueList() {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(item);
   }
-  const latest = list => Math.max(...list.map(i => i.days_overdue)), high = list => list.filter(i => i.priority === "High").length;
+  const latest = list => Math.max(...list.map(i => i.days_overdue)), high = list => list.filter(i => i.priority.toLowerCase() === "high").length;
   const byName = (a, b) => a[0].localeCompare(b[0]), order = { late: (a, b) => latest(b[1]) - latest(a[1]) || byName(a, b), name: byName,
     count: (a, b) => b[1].length - a[1].length || byName(a, b), high: (a, b) => high(b[1]) - high(a[1]) || latest(b[1]) - latest(a[1]) };
   const sorted = [...groups].sort(order[find.sort]), soon = find.step ? [] : data.items.filter(i => i.due_soon && matches(i));
@@ -167,7 +191,7 @@ function overdueList() {
 }
 function overdueGroup(name, items) {
   items.sort((a, b) => b.days_overdue - a.days_overdue);
-  const plan = groupBy === "person" && data.plans.find(p => p.to_name === name);
+  const plan = groupBy === "person" && data.plans.find(p => p.items.some(x => items.some(i => i.id === x.id)));
   return h("section", { class: "group" },
     h("div", { class: "bar" }, h("h3", {}, name, groupBy === "person" ? h("span", { class: "soft small" }, `  ${items[0].organisation}`) : null),
       h("div", { class: "row" }, h("span", { class: "soft" }, `${items.length} overdue`),
@@ -179,7 +203,7 @@ function itemTable(items, soon) {
     h("colgroup", {}, ...["33%", "14%", "12%", "8%", "13%", "", "130px"].map(w => h("col", { style: w && `width:${w}` }))),
     h("thead", {}, h("tr", {}, ...head.map(t => h("th", {}, t)))),
     h("tbody", {}, ...items.map(i => h("tr", {},
-      h("td", {}, i.title, h("div", { class: "soft small" }, i.id, i.priority === "High" ? h("b", { class: "high" }, "High priority") : null)),
+      h("td", {}, i.title, h("div", { class: "soft small" }, i.id, i.priority.toLowerCase() === "high" ? h("b", { class: "high" }, "High priority") : null)),
       h("td", {}, groupBy === "person" && !soon ? i.project : i.owed_by), h("td", { class: "num" }, day(i.due)),
       h("td", { class: "num" }, soon ? "" : String(i.days_overdue)),
       h("td", {}, i.stage ? chip(i.stage) : "", i.next_reminder ? h("div", { class: "soft small" }, `until ${day(i.next_reminder)}`) : null),
@@ -206,16 +230,17 @@ async function draftOne(plan, quiet) {
   const key = keyOf(plan);
   if (busy.has(key)) return;
   busy.add(key); render();
-  try { data = await call("/api/draft", { email: plan.to_email }); delete edits[key]; }
+  try { take(await call("/api/draft", { email: plan.to_email })); delete edits[key]; }
   catch (error) { if (!quiet) toast(error.message, true); }
   busy.delete(key); render();
 }
 async function draftAll() {
   const queue = data.plans.filter(p => !draftOf(p) && !data.skipped.includes(keyOf(p)));
   if (!queue.length) return toast("Every email already has a draft.");
-  progress = { done: 0, total: queue.length };
-  const worker = async () => { while (queue.length) { await draftOne(queue.shift(), true); progress.done++; render(); } };
+  const mine = progress = { done: 0, total: queue.length };    // loading another file or starting over stops this run
+  const worker = async () => { while (queue.length && progress === mine) { await draftOne(queue.shift(), true); mine.done++; render(); } };
   await Promise.all([worker(), worker()]);
+  if (progress !== mine) return;
   progress = null; render();
   const left = data.plans.filter(p => !draftOf(p) && !data.skipped.includes(keyOf(p))).length;
   toast(left ? `${plural(left, "email")} couldn't be drafted. Try again.` : "Drafts ready for your review", !!left);
@@ -306,7 +331,7 @@ async function secondCheck(plan) {
   const key = keyOf(plan);
   if (reviewing.has(key)) return;
   reviewing.add(key); render();
-  try { data = await call("/api/draft/review", { email: plan.to_email }); toast("The second AI has read it"); } catch (error) { toast(error.message, true); }
+  try { take(await call("/api/draft/review", { email: plan.to_email })); toast("The second AI has read it"); } catch (error) { toast(error.message, true); }
   reviewing.delete(key); render();
 }
 function checkNotes(draft, plan) {
@@ -352,17 +377,19 @@ function fixView() {
         h("div", {}, button("Open the email", () => { tab = "emails"; compare = null; chosen = keyOf(p); render(); }, "light"))))) : null];
 }
 function fixLine(item) {
-  const kinds = item.holds.map(x => x.kind);
-  let form = null;
-  if (kinds.includes("due") || kinds.includes("unreadable")) {
+  const kinds = item.holds.map(x => x.kind), forms = [];
+  const badDue = x => x.kind === "due" || (x.kind === "unreadable" && x.text.startsWith("Date due"));
+  if (item.holds.some(badDue)) {
     const input = h("input", { id: "due-" + item.id, type: "date", value: item.due || "" });
-    form = h("div", { class: "inline" }, h("label", { for: input.id }, item.due ? "Correct the date, or confirm it" : "Due date", input), button("Save", () => act("/api/fix", { id: item.id, due: input.value }, `${item.id} updated`), "light"));
-  } else if (kinds.includes("email")) {
+    forms.push(h("div", { class: "inline" }, h("label", { for: input.id }, item.due ? "Correct the date, or confirm it" : "Due date", input), button("Save", () => act("/api/fix", { id: item.id, due: input.value }, `${item.id} updated`), "light")));
+  }
+  if (kinds.includes("email")) {
     const input = h("input", { id: "email-" + item.id, type: "email", placeholder: "name@company.example" });
-    form = h("div", { class: "inline" }, h("label", { for: input.id }, `Email for ${item.owed_by}`, input), button("Save", () => act("/api/fix", { id: item.id, email: input.value }, `${item.id} updated`), "light"));
-  } else form = h("p", { class: "soft small" }, "Correct this in the Excel file and load it again.");
+    forms.push(h("div", { class: "inline" }, h("label", { for: input.id }, `Email for ${item.owed_by}`, input), button("Save", () => act("/api/fix", { id: item.id, email: input.value }, `${item.id} updated`), "light")));
+  }
+  if (item.holds.some(x => !badDue(x) && x.kind !== "email")) forms.push(h("p", { class: "soft small" }, forms.length ? "Correct the rest in the Excel file and load it again." : "Correct this in the Excel file and load it again."));
   return h("div", { class: "fixline" }, h("div", {}, h("h3", {}, `${item.id}: ${item.title}`), h("p", { class: "soft small" }, `${item.project}, owed by ${item.owed_by || "nobody listed"}`),
-    ...item.holds.map(x => h("p", {}, x.text))), form);
+    ...item.holds.map(x => h("p", {}, x.text))), h("div", { class: "forms" }, ...forms));
 }
 
 // ---------- replies ----------
@@ -406,7 +433,7 @@ function replyResult() {
         u.warning ? h("p", { class: "note warn" }, u.warning) : null,
         u.done ? h("p", { class: "note good" }, u.done) : h("div", { class: "row" },
           button(u.kind === "received" ? "Mark received" : "Add to notes", async () => {
-            if (await act("/api/reply/apply", { id: u.item_id, kind: u.kind, date: u.date, quote: u.quote })) { u.done = u.kind === "received" ? "Marked received." : "Added to the notes. The due date didn't change."; render(); }
+            if (await act("/api/reply/apply", { id: u.item_id, kind: u.kind, date: u.date, quote: u.quote })) { u.at = data.log.length; u.done = u.kind === "received" ? "Marked received." : "Added to the notes. The due date didn't change."; render(); }
           }, "small"), button("Ignore", () => { u.done = "Ignored."; render(); }, "light small")));
     }),
     r.rejected.length ? h("div", { class: "note bad" }, h("b", {}, "Blocked by the checks"), h("ul", {}, ...r.rejected.map(x => h("li", {}, x.why)))) : null,
@@ -468,11 +495,12 @@ function page(text) {
 
 // ---------- start ----------
 
-document.getElementById("undo").addEventListener("click", () => {
+document.getElementById("undo").addEventListener("click", async () => {
   const what = data.can_undo;
+  if (!await act("/api/undo", {}, `Undone: ${what}`)) return;
   approved = null;
-  for (const u of reply.result?.updates || []) if (u.done !== "Ignored.") delete u.done;
-  act("/api/undo", {}, `Undone: ${what}`);
+  for (const u of reply.result?.updates || []) if (u.at > data.log.length) { delete u.done; delete u.at; }   // only the one taken back
+  render();
 });
 document.getElementById("reset").addEventListener("click", async () => {
   if (!confirm("Start over? This clears the open file, drafts and log from the tool. Your Excel file isn't touched.")) return;
@@ -486,7 +514,7 @@ document.addEventListener("drop", e => { e.preventDefault(); if (e.dataTransfer.
 window.addEventListener("popstate", () => { const to = location.hash.slice(1); if (data.loaded && TABS.includes(to)) { tab = to; render(); } });
 window.addEventListener("pagehide", () => { if (data.loaded) remember(); });
 call("/api/state").then(answer => {
-  data = answer;
+  take(answer);
   if (TABS.includes(location.hash.slice(1))) tab = location.hash.slice(1);
   recall(); render();
 }).catch(error => { render(); toast(error.message, true); });

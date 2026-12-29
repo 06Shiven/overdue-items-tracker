@@ -88,6 +88,18 @@ def find_dates(text: str) -> list[tuple[int, int, int | None, str]]:
     return found
 
 
+def holds_phrase(phrase: str, text: str) -> bool:
+    """True if the whole phrase is there, so “Ana” isn't found in “analysis”. Both must be flat."""
+    return bool(phrase) and re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", text) is not None
+
+
+def without(phrases, text: str) -> str:
+    """The text with these exact phrases taken out, longest first."""
+    for phrase in sorted({p for p in phrases if p}, key=len, reverse=True):
+        text = re.sub(rf"(?<!\w){re.escape(phrase)}(?!\w)", "…", text)
+    return text
+
+
 def _month(word: str) -> int:
     return next(n for n, name in enumerate(MONTHS, 1) if name.startswith(word.lower()[:3]))
 
@@ -99,7 +111,7 @@ def _same(found, day: date) -> bool:
 def check_email(subject: str, body: str, plan: dict, everyone: set[str], other_titles: set[str]) -> list[str]:
     """Returns plain-English problems. An empty list means every check passed."""
     problems: list[str] = []
-    text, low = f"{subject}\n{body}", flat(f"{subject}\n{body}")
+    low = flat(f"{subject}\n{body}")
     items, stage = plan["items"], plan["stage"]
     lines = [flat(line) for line in body.splitlines()]
 
@@ -110,7 +122,11 @@ def check_email(subject: str, body: str, plan: dict, everyone: set[str], other_t
         problems.append(f"The email is {words} words long. It should be 25 to {most}.")
 
     # right people
-    if plan["to_name"].split()[0].lower() not in flat(body)[:80]:
+    # Item names, projects and what they hold up come from the register, so the wording checks skip them.
+    # A drawing called “Notice of termination 1/2” isn't a threat or a date.
+    given = {flat(i[k]) for i in items for k in ("title", "project", "blocking")}
+    free, free_body = without(given, low), without(given, flat(body))
+    if not holds_phrase(flat(plan["to_name"].split()[0]), flat(body)[:80]):
         problems.append(f"The greeting doesn't use {plan['to_name'].split()[0]}'s name.")
     if flat(plan["from_name"]) not in flat("\n".join(body.strip().splitlines()[-4:])):
         problems.append(f"It isn't signed by {plan['from_name']}.")
@@ -118,62 +134,69 @@ def check_email(subject: str, body: str, plan: dict, everyone: set[str], other_t
     if plan["cc"]:
         allowed.add(plan["cc"]["name"])
     for name in sorted(everyone - allowed):
-        if name and flat(name) in low:
+        if holds_phrase(flat(name), free):
             problems.append(f"It names {name}, who isn't part of this email.")
 
     # right items, each with its own due date
+    own = {flat(i["title"]) for i in items}
+
+    def line_and_next(n: int) -> str:
+        """An item's line, plus the next one if that isn't about another item."""
+        after = lines[n + 1] if n + 1 < len(lines) else ""
+        return lines[n] + " " + ("" if any(holds_phrase(t, after) for t in own) else after)
+
     for i in items:
         title, due = flat(i["title"]), date.fromisoformat(i["due"])
-        hits = [n for n, line in enumerate(lines) if title in line]
+        longer = [t for t in own if t != title and title in t]    # “Drawing 1” isn't named by “Drawing 10”
+        hits = [n for n, line in enumerate(lines) if holds_phrase(title, without(longer, line))]
         if not hits:
             problems.append(f"It leaves out {i['id']}, “{i['title']}”.")
-        elif not any(_same(d, due) for n in hits for d in find_dates(" ".join(lines[n:n + 2]))):
+        elif not any(_same(d, due) for n in hits for d in find_dates(line_and_next(n))):
             problems.append(f"{i['id']} doesn't show its due date, {pretty(due)}, next to it.")
-    own = {flat(i["title"]) for i in items}
     for title in sorted(other_titles):
-        if flat(title) not in own and flat(title) in low and not any(flat(title) in t for t in own):
+        if flat(title) not in own and holds_phrase(flat(title), free) and not any(flat(title) in t for t in own):
             problems.append(f"It mentions “{title}”, which isn't in this email.")
 
     # no invented dates or deadlines
     known = [date.fromisoformat(d) for i in items for d in (i["due"], i["last_reminder"]) if d]
     noted = [d for i in items for d in find_dates(i["notes"])]
-    for found in find_dates(text):
+    for found in find_dates(free):
         if not any(_same(found, d) for d in known) and not any(found[:2] == n[:2] for n in noted):
             problems.append(f"“{found[3]}” isn't a date in the register for these items.")
-    for m in [*VAGUE_DEADLINE.finditer(low), *LOOSE_DEADLINE.finditer(low)]:
+    for m in [*VAGUE_DEADLINE.finditer(free), *LOOSE_DEADLINE.finditer(free)]:
         problems.append(f"“{m.group(0)}” sets a deadline that isn't in the register.")
 
     # numbers must match
     overdue = {i["days_overdue"] for i in items}
-    for m in re.finditer(r"\b(\d+|" + "|".join(WORDS) + r")[- ]days?\b", low):
+    for m in re.finditer(r"\b(\d+|" + "|".join(WORDS) + r")[- ]days?\b", free):
         number = int(m.group(1)) if m.group(1).isdigit() else WORDS[m.group(1)]
         if number not in overdue:
             problems.append(f"“{m.group(0)}” doesn't match how late these items are.")
-    for m in re.finditer(r"\b(\d+|" + "|".join(WORDS) + r"|a) (weeks?|months?) (?:late|overdue|behind|past)\b", low):
+    for m in re.finditer(r"\b(\d+|" + "|".join(WORDS) + r"|a) (weeks?|months?) (?:late|overdue|behind|past)\b", free):
         number = {"a": 1}.get(m.group(1)) or (int(m.group(1)) if m.group(1).isdigit() else WORDS[m.group(1)])
         size = 7 if m.group(2).startswith("week") else 30
         if not any(abs(days - number * size) < size / 2 for days in overdue):
             problems.append(f"“{m.group(0)}” doesn't match how late these items are.")
     sent = {i["reminders"] for i in items}
-    for m in re.finditer(r"\b(" + "|".join(ORDINALS) + r") (?:reminder|follow-up|notice|request|email|message)\b", low):
+    for m in re.finditer(r"\b(" + "|".join(ORDINALS) + r") (?:reminder|follow-up|notice|request|email|message)\b", free):
         if ORDINALS[m.group(1)] - 1 not in sent:
             problems.append(f"“{m.group(0)}” doesn't match the reminders already sent.")
     for m in re.finditer(r"\b(?:i|we)(?:'ve| have)?(?: already| now)? (?:written|emailed|asked|chased|contacted|reminded|followed up|reached out|checked in)\b"
-                         r"[^.!?]{0,60}?(more than )?\b(once|twice|(\d+|" + "|".join(WORDS) + r") times)\b", low):
+                         r"[^.!?]{0,60}?(more than )?\b(once|twice|(\d+|" + "|".join(WORDS) + r") times)\b", free):
         word = m.group(3) or {"once": "one", "twice": "two"}[m.group(2)]
         number = int(word) if word.isdigit() else WORDS[word]
         right = max(sent) > number if m.group(1) else max(sent) >= 2 if number < 0 else number in sent
         if not right:
             problems.append(f"“{m.group(0)}” doesn't match the reminders already sent.")
-    for m in re.finditer(r"\b(\d+|" + "|".join(WORDS) + r") (?:\w+ )?(?:reminders|follow-ups|notices)\b", low):
+    for m in re.finditer(r"\b(\d+|" + "|".join(WORDS) + r") (?:\w+ )?(?:reminders|follow-ups|notices)\b", free):
         number = int(m.group(1)) if m.group(1).isdigit() else WORDS[m.group(1)]
         if number not in sent:
             problems.append(f"“{m.group(0)}” doesn't match the reminders already sent.")
 
     # right tone and content for the stage
     if stage == "Reminder 1":
-        problems += [f"“{m.group(0)}” is too firm for a friendly first reminder." for m in TOO_FIRM.finditer(body)]
-        if re.search(r"\b(?:previous|earlier|second|another|follow-up) (?:reminder|email|message)s?\b", low):
+        problems += [f"“{m.group(0)}” is too firm for a friendly first reminder." for m in TOO_FIRM.finditer(free_body)]
+        if re.search(r"\b(?:previous|earlier|second|another|follow-up) (?:reminder|email|message)s?\b", free):
             problems.append("It refers to earlier reminders, but none were sent.")
     elif not ASKS_DATE.search(re.sub(r"\bdue date\b", "", flat(body))):
         problems.append("It doesn't ask for a delivery date.")
@@ -184,17 +207,17 @@ def check_email(subject: str, body: str, plan: dict, everyone: set[str], other_t
     if plan["cc"]:
         if flat(plan["cc"]["name"]) not in flat(body):
             problems.append(f"It doesn't say that {plan['cc']['name']} is copied.")
-    elif COPYING.search(body):
+    elif COPYING.search(free_body):
         problems.append("It says someone is copied, but nobody is.")
 
     # nothing that needs a source we don't have
     problems += [f"“{m.group(0)}” isn't in the register. The delay is on their side, and no call or agreement is on file."
-                 for m in OUR_FAULT.finditer(flat(body))]
-    problems += [f"“{m.group(0)}” is a threat or legal claim." for m in THREATS.finditer(low)]
-    problems += [f"“{m.group(0)}” is a cost or consequence that isn't in the register." for m in CONSEQUENCES.finditer(low)]
-    if re.search(r"\[[^\]]*\]|\{[^}]*\}|<[^>]*>|\bTBD\b|XX+", text):
+                 for m in OUR_FAULT.finditer(free_body)]
+    problems += [f"“{m.group(0)}” is a threat or legal claim." for m in THREATS.finditer(free)]
+    problems += [f"“{m.group(0)}” is a cost or consequence that isn't in the register." for m in CONSEQUENCES.finditer(free)]
+    if re.search(r"\[[^\]]*\]|\{[^}]*\}|<[^>]*>|\btbd\b|\bx{2,}\b", free):
         problems.append("It has an unfilled placeholder.")
-    if re.search(r"https?://|www\.|[$€£]\s?\d|\S+@\S+|\b\d{3}[-.]\d{3}[-.]\d{4}\b", text):
+    if re.search(r"https?://|www\.|[$€£]\s?\d|\S+@\S+|\b\d{3}[-.]\d{3}[-.]\d{4}\b", free):
         problems.append("It has a link, address, phone number or amount that isn't in the register.")
     return list(dict.fromkeys(problems))
 

@@ -42,6 +42,22 @@ class EmailChecks(unittest.TestCase):
             with self.subTest(words):
                 self.assertTrue(self.problems("Avery Stone", "Please reply", f"Please reply {words}"))
 
+    def renamed(self, *titles):
+        first = PLANS["Tara Nguyen"]["items"][0]
+        plan = {**PLANS["Tara Nguyen"], "items": [{**first, "id": f"T-{n}", "title": t} for n, t in enumerate(titles)]}
+        return plan, ai.template_email(plan)
+
+    def test_odd_item_names_are_not_mistakes(self):
+        for title in ("Door schedule 1/2", "Minutes of March 3, 2025 meeting", "Permit [rev 2]", "Notice of termination", "Invoice for $400", "Analysis"):
+            with self.subTest(title):
+                plan, mail = self.renamed(title)
+                self.assertEqual(check_email(mail["subject"], mail["body"], plan, PEOPLE | {"Ana"}, TITLES), [])
+
+    def test_drawing_10_does_not_count_as_drawing_1(self):
+        plan, mail = self.renamed("Drawing 1", "Drawing 10")
+        body = "\n".join(line for line in mail["body"].splitlines() if not line.startswith("- Drawing 1 "))
+        self.assertTrue(any("leaves out" in p for p in check_email(mail["subject"], body, plan, PEOPLE, TITLES)))
+
     def test_results_tab_shows_the_same_answers(self):
         rows = run(BOOK, PEOPLE, TITLES)
         self.assertEqual(len(rows), len(PLANTED) + len(LOOSE) + len(FINE))

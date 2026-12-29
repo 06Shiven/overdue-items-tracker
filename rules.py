@@ -250,6 +250,8 @@ def holds(item: Item, book: Book) -> list[dict]:
                                                    f"{item.email} and {contact.email}."})
         if item.reminders and item.last_reminder is None:
             found.append({"kind": "reminder", "text": "Reminders were sent, but the last reminder has no date."})
+        if item.last_reminder and not item.reminders and not any("Reminders sent" in p for p in item.problems):
+            found.append({"kind": "reminder", "text": f"The last reminder is dated {item.last_reminder}, but the number of reminders sent is blank or 0."})
         if item.last_reminder and item.last_reminder > book.settings.today:
             found.append({"kind": "reminder", "text": "The last reminder is dated in the future."})
     return found
@@ -293,6 +295,8 @@ def plan_emails(book: Book) -> list[dict]:
                              "Add a contact, or phone instead.")
             elif not EMAIL_RE.match(contact.escalation_email):
                 flags.append(f"{contact.escalation_name} has no usable email address, so no one is copied.")
+            elif contact.escalation_name == lead.owed_by or contact.escalation_email.lower() == address(lead, book).lower():
+                flags.append(f"The file lists {lead.owed_by} as their own escalation contact, so no one is copied. Correct it in the Contacts tab.")
             elif contact.escalation_name == lead.requested_by:
                 flags.append(f"The escalation contact, {contact.escalation_name}, is also the sender, so no one is copied.")
             else:
@@ -347,11 +351,25 @@ def describe(book: Book) -> dict:
 
 # ---------- saving ----------
 
+def _columns(sheet) -> dict[str, int]:
+    """Column numbers by heading. If a heading is repeated, the first one counts, as it does when reading."""
+    found: dict[str, int] = {}
+    for cell in sheet[1]:
+        found.setdefault(_text(cell.value), cell.column)
+    return found
+
+
+def _put(cell, value) -> None:
+    cell.value = None if value == "" else value
+    if isinstance(value, str) and value:
+        cell.data_type = "s"        # typed text stays text, even if it starts with =
+
+
 def export(book: Book, log: list[dict]) -> bytes:
     """A copy of the original workbook with today's changes, plus a tab listing them."""
     wb = openpyxl.load_workbook(io.BytesIO(book.raw))
     sheet = wb["Register"]
-    header, before = {_text(c.value): c.column for c in sheet[1]}, load(book.raw)
+    header, before = _columns(sheet), load(book.raw)
     fields = {"Status": "status", "Date received": "received", "Reminders sent": "reminders", "Last reminder": "last_reminder",
               "Notes": "notes", "Date due": "due", "Email": "email"}
     for i, was in zip(book.items, before.items):
@@ -360,18 +378,18 @@ def export(book: Book, log: list[dict]) -> bytes:
             if value == getattr(was, attribute):
                 continue  # only touch cells that changed, so formulas and unreadable text stay as they were
             cell = sheet.cell(i.row, header[name])
-            cell.value = value if value != "" else None
+            _put(cell, value)
             if isinstance(value, date):
                 cell.number_format = "yyyy-mm-dd"
     sheet = wb["Contacts"]
-    header = {_text(c.value): c.column for c in sheet[1]}
+    header = _columns(sheet)
     for row in range(2, sheet.max_row + 1):
         contact = book.contacts.get(_text(sheet.cell(row, header["Name"]).value))
         was = before.contacts.get(contact.name) if contact else None
         if was:
             for name, attribute in (("Email", "email"), ("Escalation contact", "escalation_name"), ("Escalation email", "escalation_email")):
                 if getattr(contact, attribute) != getattr(was, attribute):
-                    sheet.cell(row, header[name]).value = getattr(contact, attribute) or None
+                    _put(sheet.cell(row, header[name]), getattr(contact, attribute))
     sheet = wb["Settings"]
     for name, value in (("Days between reminders", book.settings.gap_days), ("Reminders before escalation", book.settings.escalate_after),
                         ("Heads-up window (days)", book.settings.heads_up_days)):

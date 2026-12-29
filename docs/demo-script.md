@@ -24,7 +24,7 @@ Target: about 2 minutes 45 seconds. Nothing after 3 minutes is scored.
 | 1:48 | Remove it, **Check my edits**, then **Approve** | **Step 4.** "Approved and logged. Nothing is really sent." |
 | 1:56 | Open **Overdue**, click **Mark received** on one item | "Received, and it leaves the list." |
 | 2:03 | Open **Read a reply**, choose **Avery Stone**, paste the reply below, click **Read with AI** | "Our best extra: paste a reply, and AI suggests the updates. Each one must quote the person's own words." |
-| 2:20 | Open **Test results**. Don't open GitHub: the account name shows at the top of the page | "Here's how well it works. Code catches all 41 mistakes we planted. The second AI caught 4 of 5 invented claims, and reading replies got 9 of 12 right." |
+| 2:20 | Open **Test results**. Don't open GitHub: the account name shows at the top of the page | "Here's how well it works. Code catches all 41 mistakes we planted. The second AI caught 5 of 5 invented claims in the last run, 4 of 5 in one before it, and reading replies got 9 of 12 right." |
 | 2:35 | End | "It doesn't send email or read inboxes, and its date checks only understand English." |
 
 Reply to paste:

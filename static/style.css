@@ -18,6 +18,7 @@ p { margin: 0; }
 
 header { background: var(--blue); color: #fff; padding: 22px 0 0; }
 .top { display: flex; gap: 20px; justify-content: space-between; align-items: center; flex-wrap: wrap; padding-bottom: 20px; }
+.top > div:first-child { flex: 1 1 320px; }
 .top p { opacity: .85; margin-top: 4px; }
 .actions, .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .counts { display: grid; grid-template-columns: repeat(5, 1fr); padding-bottom: 20px; }
@@ -95,6 +96,12 @@ blockquote { margin: 6px 0; padding: 8px 12px; background: var(--wash); border-r
 .scores { font-size: 17px; margin: 6px 0 10px; display: flex; flex-wrap: wrap; gap: 0 28px; } .scores b { font-size: 26px; margin-right: 4px; }
 .saved { display: grid; gap: 8px; margin-top: 22px; }
 table.narrow { min-width: 0; max-width: 780px; }
+
+.rules { margin-bottom: 22px; background: var(--wash); border-radius: 8px; padding: 10px 16px; }
+.rules summary { font-weight: 400; } .rules .change { color: var(--link); font-weight: 600; }
+.rules .settings { padding: 14px 0 6px; margin: 0; }
+.high { color: var(--escalate); margin-left: 10px; }
+.how { text-align: left; margin: 14px 0 0; padding-left: 22px; color: var(--soft); display: grid; gap: 4px; }
 
 @media (max-width: 860px) {
   .mail, .two, .fixline { grid-template-columns: 1fr; }

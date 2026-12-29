@@ -47,6 +47,15 @@ def _post(url: str, headers: dict, payload: dict) -> dict:
         return json.load(response)
 
 
+def example(schema: dict):
+    """A sample answer in the right shape. Some models copy a schema back instead of following it."""
+    if schema["type"] == "object":
+        return {name: example(part) for name, part in schema["properties"].items()}
+    if schema["type"] == "array":
+        return [example(schema["items"])]
+    return " or ".join(schema.get("enum", ["..."])) + (" or null" if schema.get("nullable") else "")
+
+
 def ask(provider: str, model: str, system: str, prompt: str, schema: dict, temperature: float) -> dict:
     """One call to one model. Returns parsed JSON or raises AIUnavailable with a safe message."""
     if provider in switched_off:
@@ -68,10 +77,12 @@ def ask(provider: str, model: str, system: str, prompt: str, schema: dict, tempe
         else:
             data = _post(GROQ_URL, {"Authorization": f"Bearer {key}"}, {
                 "model": model, "temperature": temperature,
-                **({"reasoning_effort": "low"} if "gpt-oss" in model else {}),
+                # qwen's free plan counts the longest answer it might give, so say how long that is
+                **({"reasoning_effort": "low"} if "gpt-oss" in model else
+                   {"max_completion_tokens": 300 if schema is REVIEW_SCHEMA else 600}),
                 "response_format": {"type": "json_object"},
                 "messages": [{"role": "system", "content": system + "\nReply with JSON only, in this shape: "
-                              + json.dumps(schema)}, {"role": "user", "content": prompt}]})
+                              + json.dumps(schema if "gpt-oss" in model else example(schema))}, {"role": "user", "content": prompt}]})
             text = data["choices"][0]["message"]["content"]
         result = json.loads(text)
         if not isinstance(result, dict):
@@ -85,10 +96,15 @@ def ask(provider: str, model: str, system: str, prompt: str, schema: dict, tempe
                 pause = 0
             with _lock:
                 _resting[model] = time.time() + (pause + 0.5 if pause else 20 if error.code == 429 else 10)
+        elif error.code == 400:    # it sometimes returns broken JSON, and usually manages it a moment later
+            with _lock:
+                _resting[model] = time.time() + 2
         raise AIUnavailable(f"{model}: error {error.code}") from None
     except (urllib.error.URLError, TimeoutError, OSError):
         raise AIUnavailable(f"{model}: no connection or too slow") from None
     except (KeyError, IndexError, TypeError, ValueError):
+        with _lock:
+            _resting[model] = time.time() + 2
         raise AIUnavailable(f"{model}: unusable answer") from None
 
 
@@ -245,8 +261,14 @@ Copy each quote word for word from the email. If everything is supported, return
 
 
 def review_email(subject: str, body: str, plan: dict, writer: str | None = None) -> dict:
-    result = _review(subject, body, plan, writer)
-    if not result["ran"] and wait_for_slot([r for r in REVIEWERS if r[1] != writer], 20):
+    result, budget = _review(subject, body, plan, writer), 22.0
+    for _ in range(2):    # a few tries at most, because free plans also limit requests per day
+        if result["ran"]:
+            break
+        used = wait_for_slot([r for r in REVIEWERS if r[1] != writer], budget)
+        if not used:
+            break
+        budget -= used
         result = _review(subject, body, plan, writer)
     return result
 

@@ -8,6 +8,7 @@ import os
 import threading
 from dataclasses import asdict
 from datetime import date
+from functools import wraps
 from pathlib import Path
 
 from flask import Flask, jsonify, request, send_file, send_from_directory
@@ -31,6 +32,7 @@ class State:
     drafts: dict[str, dict] = {}   # keyed by the recipient's address
     log: list[dict] = []
     skipped: set[str] = set()      # people the manager chose not to chase this time
+    undo: list[str] = []           # how things were before each of the last 20 decisions
     save_failed = False
     version = 0                    # goes up with every new file, so late AI answers can't land in the wrong one
 
@@ -107,19 +109,33 @@ def find_plan(email: str) -> dict:
 DATES = ("requested", "due", "received", "last_reminder")
 
 
+def pack() -> str:
+    """Everything that can change, as text. Used for autosave and for undo."""
+    b = state.book
+    return json.dumps({
+        "filename": state.filename, "warnings": b.warnings, "items": [asdict(i) for i in b.items],
+        "contacts": [asdict(c) for c in b.contacts.values()], "settings": asdict(b.settings),
+        "drafts": state.drafts, "log": state.log, "skipped": sorted(state.skipped)}, default=lambda d: d.isoformat())
+
+
+def unpack(text: str, raw: bytes) -> None:
+    old = json.loads(text)
+    items = [rules.Item(**{**i, **{k: date.fromisoformat(i[k]) if i[k] else None for k in DATES}}) for i in old["items"]]
+    contacts = {c["name"]: rules.Contact(**c) for c in old["contacts"]}
+    settings_then = rules.Settings(**{**old["settings"], "today": date.fromisoformat(old["settings"]["today"])})
+    restored = rules.Book(items, contacts, settings_then, raw, old["warnings"])
+    filename, drafts, log, skipped = old["filename"], dict(old["drafts"]), list(old["log"]), set(old["skipped"])
+    state.book, state.filename, state.drafts, state.log, state.skipped = restored, filename, drafts, log, skipped
+
+
 def save() -> None:
     """Keeps the work on this computer, so closing the tool loses nothing."""
     path = app.config["AUTOSAVE"]
     if path is None or state.book is None:
         return
-    b = state.book
-    content = json.dumps({
-        "filename": state.filename, "raw": base64.b64encode(b.raw).decode(), "warnings": b.warnings,
-        "items": [asdict(i) for i in b.items], "contacts": [asdict(c) for c in b.contacts.values()], "settings": asdict(b.settings),
-        "drafts": state.drafts, "log": state.log, "skipped": sorted(state.skipped)}, default=lambda d: d.isoformat())
     try:
         draft = path.with_suffix(".tmp")
-        draft.write_text(content, encoding="utf-8")
+        draft.write_text(json.dumps({"raw": base64.b64encode(state.book.raw).decode(), "work": pack()}), encoding="utf-8")
         os.replace(draft, path)    # all or nothing, so a crash can't leave half a file
         state.save_failed = False
     except OSError:
@@ -131,16 +147,26 @@ def restore() -> bool:
     if path is None or not path.exists():
         return False
     try:
-        old = json.loads(path.read_text(encoding="utf-8"))
-        items = [rules.Item(**{**i, **{k: date.fromisoformat(i[k]) if i[k] else None for k in DATES}}) for i in old["items"]]
-        contacts = {c["name"]: rules.Contact(**c) for c in old["contacts"]}
-        settings_then = rules.Settings(**{**old["settings"], "today": date.fromisoformat(old["settings"]["today"])})
-        restored = rules.Book(items, contacts, settings_then, base64.b64decode(old["raw"]), old["warnings"])
-        filename, drafts, log, skipped = old["filename"], dict(old["drafts"]), list(old["log"]), set(old["skipped"])
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        unpack(saved["work"], base64.b64decode(saved["raw"]))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False               # unreadable, so start empty
-    state.book, state.filename, state.drafts, state.log, state.skipped = restored, filename, drafts, log, skipped
     return True
+
+
+def undoable(action):
+    """Remembers how things were before a decision, so a wrong click can be taken back."""
+    @wraps(action)
+    def run():
+        with lock:
+            book()
+            before, entries = pack(), len(state.log)
+            answer = action()
+            if len(state.log) > entries:
+                state.undo = [*state.undo[-19:], before]
+                answer = snapshot()
+            return answer
+    return run
 
 
 def snapshot():
@@ -153,7 +179,14 @@ def snapshot():
     if request.method == "POST":
         save()
     return jsonify(loaded=True, filename=state.filename, drafts=state.drafts, log=state.log, skipped=sorted(state.skipped),
-                   ai_off=bool(ai.switched_off), autosaved=app.config["AUTOSAVE"] is not None and not state.save_failed, **data)
+                   ai_off=bool(ai.switched_off), can_undo=undo_label(), autosaved=app.config["AUTOSAVE"] is not None and not state.save_failed, **data)
+
+
+def undo_label() -> str:
+    if not state.undo or not state.log:
+        return ""
+    last = state.log[-1]
+    return last["action"] + (f" ({', '.join(last['items'])})" if last["items"] else "")
 
 
 def record(action: str, items: list[str], detail: str) -> None:
@@ -183,6 +216,7 @@ def load():
     new = rules.load(raw)
     with lock:
         state.book, state.filename, state.drafts, state.log, state.skipped = new, name, {}, [], set()
+        state.undo = []
         state.version += 1
         return snapshot()
 
@@ -197,6 +231,7 @@ def reset():
             except OSError:
                 raise Problem("The saved work couldn't be deleted. Try again.", 500) from None
         state.book, state.filename, state.drafts, state.log, state.skipped = None, "", {}, [], set()
+        state.undo = []
         state.version += 1
         return snapshot()
 
@@ -211,6 +246,7 @@ def results():
 
 
 @app.post("/api/settings")
+@undoable
 def settings():
     data = sent()
     limits = {"gap_days": (0, 90), "escalate_after": (1, 10), "heads_up_days": (0, 60)}
@@ -278,6 +314,7 @@ def edit_draft():
 
 
 @app.post("/api/approve")
+@undoable
 def approve():
     data = sent()
     email = str(data.get("email", "")).lower()
@@ -306,7 +343,39 @@ def approve():
         return snapshot()
 
 
+@app.post("/api/undo")
+def undo():
+    with lock:
+        if not state.undo:
+            raise Problem("There's nothing to undo.", 409)
+        newer = state.drafts
+        unpack(state.undo.pop(), book().raw)
+        state.drafts = {**state.drafts, **newer}    # keep drafts written since then, if their facts still match
+        return snapshot()
+
+
+@app.post("/api/draft/review")
+def review_draft():
+    """Asks the second AI again, for an edited email or one it was too busy to read."""
+    email = str(sent().get("email", "")).lower()
+    with lock:
+        plan, current = find_plan(email), state.drafts.get(email)
+        if current is None:
+            raise Problem("There's no draft to check yet.", 409)
+        subject, body, model = current["subject"], current["body"], current["model"]
+    review = ai.review_email(subject, body, plan, model)
+    if not review["ran"]:
+        raise Problem("The second AI is still busy. Try again in a minute.", 503)
+    with lock:
+        current = state.drafts.get(email)
+        if current is None or (current["subject"], current["body"]) != (subject, body):
+            raise Problem("The email changed while it was being checked.", 409)
+        current["review"] = review
+        return snapshot()
+
+
 @app.post("/api/skip")
+@undoable
 def skip():
     email = str(sent().get("email", "")).lower()
     with lock:
@@ -327,6 +396,7 @@ def open_item(item_id: str) -> rules.Item:
 
 
 @app.post("/api/received")
+@undoable
 def received():
     item_id = str(sent().get("id", ""))
     with lock:
@@ -337,6 +407,7 @@ def received():
 
 
 @app.post("/api/fix")
+@undoable
 def fix():
     """A person fills in a missing or wrong detail."""
     data = sent()
@@ -376,6 +447,7 @@ def fix():
 
 
 @app.post("/api/escalation")
+@undoable
 def escalation():
     data = sent()
     person, name, email = (str(data.get(k, "")).strip() for k in ("person", "name", "email"))
@@ -409,6 +481,7 @@ def read_reply():
 
 
 @app.post("/api/reply/apply")
+@undoable
 def apply_reply():
     data = sent()
     kind, quote = str(data.get("kind", "")), str(data.get("quote", ""))[:300]

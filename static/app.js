@@ -3,7 +3,8 @@
 
 let data = { loaded: false };
 let tab = "overdue", groupBy = "person", chosen = null, compare = null;
-let results = null, approved = null;
+let results = null, approved = null, rulesOpen = false;
+const reviewing = new Set();
 let busy = new Set(), progress = null, reply = { person: "", text: "", result: null, busy: false };
 const edits = {};   // unsaved typing, by recipient
 const main = document.getElementById("main");
@@ -67,6 +68,8 @@ function render() {
   const top = document.getElementById("counts"), tabs = document.getElementById("tabs");
   top.hidden = tabs.hidden = !data.loaded;
   document.getElementById("save").hidden = document.getElementById("reset").hidden = !data.loaded;
+  const undo = document.getElementById("undo");
+  undo.hidden = !data.can_undo; undo.title = data.can_undo ? `Undo: ${data.can_undo}` : "";
   if (!data.loaded) document.getElementById("fileline").textContent = "Finds what's overdue, drafts one reminder per person, and waits for your approval.";
   if (!data.loaded) { main.replaceChildren(emptyView()); return; }
   document.getElementById("fileline").textContent = `${data.filename}. Today is treated as ${day(data.settings.today)}. ${data.autosaved ? "Changes are saved on this computer." : "Changes aren't being saved. Use Save updated Excel."}`;
@@ -84,7 +87,8 @@ function render() {
 function emptyView() {
   const box = h("div", { class: "empty" }, h("h2", {}, "Load your outstanding items register"),
     h("p", { class: "soft" }, "Drop the Excel file here, or use the sample of 42 made-up items."),
-    h("div", { class: "row" }, h("label", { class: "btn", for: "file" }, "Choose a file"), button("Load the sample", () => loadFile(null), "light")));
+    h("div", { class: "row" }, h("label", { class: "btn", for: "file" }, "Choose a file"), button("Load the sample", () => loadFile(null), "light")),
+    h("ol", { class: "how" }, ...["Plain code finds what's overdue, using the rules in the file.", "AI writes one email per person. Code and a second AI check it.", "You approve, change or skip each email. Nothing is sent."].map(t => h("li", {}, t))));
   return box;
 }
 
@@ -102,17 +106,19 @@ function overdueView() {
   const soon = data.items.filter(i => i.due_soon);
   return [
     h("div", { class: "bar" }, h("h2", {}, "What's overdue"), h("div", { class: "switch" }, pick("person", "By person"), pick("project", "By project"))),
+    settingsBox(),
     ...data.warnings.map(w => h("p", { class: "note warn" }, w)),
     ...(sorted.length ? sorted.map(([name, items]) => overdueGroup(name, items)) : [h("p", { class: "note good" }, "Nothing is overdue.")]),
     soon.length ? h("section", { class: "group" }, h("div", { class: "bar" }, h("h3", {}, "Coming up: not late yet")), itemTable(soon, true)) : null,
-    settingsBox(),
   ];
 }
 function overdueGroup(name, items) {
   items.sort((a, b) => b.days_overdue - a.days_overdue);
+  const plan = groupBy === "person" && data.plans.find(p => p.to_name === name);
   return h("section", { class: "group" },
     h("div", { class: "bar" }, h("h3", {}, name, groupBy === "person" ? h("span", { class: "soft small" }, `  ${items[0].organisation}`) : null),
-      h("span", { class: "soft" }, `${items.length} overdue`)), itemTable(items, false));
+      h("div", { class: "row" }, h("span", { class: "soft" }, `${items.length} overdue`),
+        plan ? button("Open the email", () => { tab = "emails"; compare = null; chosen = keyOf(plan); render(); window.scrollTo(0, 0); }, "plain small") : null)), itemTable(items, false));
 }
 function itemTable(items, soon) {
   const head = ["Item", groupBy === "person" && !soon ? "Project" : "Owed by", "Due", soon ? "" : "Days late", soon ? "" : "Next step", "Holding up", ""];
@@ -120,7 +126,7 @@ function itemTable(items, soon) {
     h("colgroup", {}, ...["33%", "14%", "12%", "8%", "13%", "", "130px"].map(w => h("col", { style: w && `width:${w}` }))),
     h("thead", {}, h("tr", {}, ...head.map(t => h("th", {}, t)))),
     h("tbody", {}, ...items.map(i => h("tr", {},
-      h("td", {}, i.title, h("div", { class: "soft small" }, i.id)),
+      h("td", {}, i.title, h("div", { class: "soft small" }, i.id, i.priority === "High" ? h("b", { class: "high" }, "High priority") : null)),
       h("td", {}, groupBy === "person" && !soon ? i.project : i.owed_by), h("td", { class: "num" }, day(i.due)),
       h("td", { class: "num" }, soon ? "" : String(i.days_overdue)),
       h("td", {}, i.stage ? chip(i.stage) : "", i.next_reminder ? h("div", { class: "soft small" }, `until ${day(i.next_reminder)}`) : null),
@@ -130,9 +136,12 @@ function itemTable(items, soon) {
 function settingsBox() {
   const s = data.settings, field = (id, label, value) => h("label", { for: id }, label, h("input", { id, type: "number", min: 0, value }));
   const read = id => document.getElementById(id).value;
-  return h("div", { class: "settings" }, field("gap", "Days between reminders", s.gap_days), field("after", "Reminders before escalation", s.escalate_after),
+  const box = h("details", { class: "rules", open: rulesOpen, ontoggle: () => { rulesOpen = box.open; } },
+    h("summary", {}, `Rules: ${plural(s.gap_days, "day")} between reminders, escalate after ${plural(s.escalate_after, "reminder")}, ${s.heads_up_days}-day heads-up. `, h("span", { class: "change" }, "Change")),
+    h("div", { class: "settings" }, field("gap", "Days between reminders", s.gap_days), field("after", "Reminders before escalation", s.escalate_after),
     field("soon", "Heads-up window (days)", s.heads_up_days),
-    button("Apply rules", () => act("/api/settings", { gap_days: read("gap"), escalate_after: read("after"), heads_up_days: read("soon") }, "Rules applied"), "light"));
+    button("Apply rules", () => act("/api/settings", { gap_days: read("gap"), escalate_after: read("after"), heads_up_days: read("soon") }, "Rules applied"), "light")));
+  return box;
 }
 
 // ---------- emails ----------
@@ -164,13 +173,21 @@ function emailsView() {
   if (!data.plans.some(p => keyOf(p) === chosen)) chosen = keyOf(data.plans[0]);
   const plan = data.plans.find(p => keyOf(p) === chosen);
   const bar = h("div", { class: "bar" },
-    h("div", {}, h("h2", {}, "One email per person"), h("p", { class: "soft" }, "AI writes, code checks every fact, you decide. Nothing is sent.")),
+    h("div", {}, h("h2", {}, "One email per person"), h("p", { class: "soft" }, `AI writes, code checks every fact, you decide. Nothing is sent. ${tally()}`)),
     h("div", { class: "row" },
       button(data.ai_off ? "AI is off: turn on" : "Test with AI off", () => act("/api/ai", { off: !data.ai_off }, data.ai_off ? "AI is on" : "AI is off. New drafts use the template."), "plain"),
       button(compare ? "Back to the list" : "Compare two", () => { compare = compare ? null : pickPair(); render(); }, "light"),
       button(progress ? `Drafting ${progress.done} of ${progress.total}` : data.ai_off ? "Draft all from the template" : "Draft all with AI", draftAll, "", !!progress)));
   if (compare) return [bar, h("div", { class: "two" }, compareSide(0), compareSide(1))];
   return [bar, approvedNote(), h("div", { class: "mail" }, h("div", { class: "people" }, ...data.plans.map(personButton)), draftSheet(plan))];
+}
+function tally() {
+  const done = data.log.filter(e => e.email).length, skipped = data.plans.filter(p => data.skipped.includes(keyOf(p))).length;
+  return done || skipped ? `${done} approved, ${skipped} skipped, ${data.plans.length - skipped} to go.` : "";
+}
+function nextAfter(key) {
+  const keys = data.plans.map(keyOf), at = keys.indexOf(key), order = [...keys.slice(at + 1), ...keys.slice(0, at)];
+  return order.find(k => !data.skipped.includes(k)) || null;
 }
 function pickPair() {
   const ready = data.plans.filter(draftOf), find = stage => ready.find(p => p.stage === stage);
@@ -179,7 +196,7 @@ function pickPair() {
 function personButton(plan) {
   const key = keyOf(plan), draft = draftOf(plan);
   const status = busy.has(key) ? "Writing and checking…" : data.skipped.includes(key) ? "Skipped this time" : !draft ? "No draft yet"
-    : draft.problems.length ? "Has problems to fix" : draft.review.unsupported.length ? "Second AI has a question" : "Ready for review";
+    : draft.problems.length ? "Has problems to fix" : draft.review.unsupported.length ? "Second AI has a question" : draft.ai && !draft.review.ran ? "Ready, second AI check not run" : "Ready for review";
   return h("button", { type: "button", "aria-current": String(key === chosen), onclick: () => { chosen = key; render(); } },
     h("span", { class: "bar" }, h("b", {}, plan.to_name), chip(plan.stage)),
     h("span", { class: "soft small" }, `${plural(plan.items.length, "item")}. ${status}`));
@@ -194,9 +211,13 @@ function draftSheet(plan) {
     plan.flags.length ? h("div", { class: "note warn" }, h("b", {}, "Check before approving"), h("ul", {}, ...plan.flags.map(f => h("li", {}, f)))) : null,
     plan.stage === "Escalate" && !plan.cc && plan.flags.some(f => f.startsWith("Nobody to escalate")) ? escalationForm(plan) : null);
   if (busy.has(key)) { sheet.append(h("p", { class: "note" }, "Writing the email, then checking every date, item and name…")); return sheet; }
+  const skip = button("Skip this time", async () => {
+    const next = nextAfter(key);
+    if (await act("/api/skip", { email: plan.to_email }, `Skipped ${plan.to_name}`)) { chosen = next || key; render(); }
+  }, "light", data.skipped.includes(key));
   if (!draft) {
     sheet.append(h("div", {}, h("h3", {}, "Facts the AI will get"), h("ul", {}, ...plan.items.map(i => h("li", {}, `${i.title} (${i.project}), due ${day(i.due)} `, chip(i.stage))))),
-      h("div", { class: "row" }, button(data.ai_off ? "Draft from the template" : "Draft with AI", () => draftOne(plan))));
+      h("div", { class: "row" }, button(data.ai_off ? "Draft from the template" : "Draft with AI", () => draftOne(plan)), skip));
     return sheet;
   }
   const text = edits[key] || { subject: draft.subject, body: draft.body };
@@ -206,13 +227,14 @@ function draftSheet(plan) {
   const checkButton = button("Check my edits", () => act("/api/draft/edit", { email: plan.to_email, subject: subject.value, body: body.value }).then(ok => { if (ok) { delete edits[key]; render(); } }), "light");
   const approve = button(draft.problems.length ? "Approve anyway" : "Approve", async () => {
     if (draft.problems.length && !confirm("This email has problems the checks found. Approve it anyway?")) return;
-    if (await act("/api/approve", { email: plan.to_email, subject: draft.subject, body: draft.body, override: draft.problems.length > 0 }, `Approved and logged for ${plan.to_name}. Not sent.`)) { delete edits[key]; approved = { name: plan.to_name, email: data.log[data.log.length - 1].email }; render(); }
+    const next = nextAfter(key);
+    if (await act("/api/approve", { email: plan.to_email, subject: draft.subject, body: draft.body, override: draft.problems.length > 0 }, `Approved and logged for ${plan.to_name}. Not sent.`)) { delete edits[key]; chosen = next; approved = { name: plan.to_name, email: data.log[data.log.length - 1].email }; render(); }
   });
   const sync = () => { checkButton.hidden = !changed(); approve.disabled = changed(); };
   const typed = () => { edits[key] = { subject: subject.value, body: body.value }; sync(); };
   subject.addEventListener("input", typed); body.addEventListener("input", typed); sync();
-  sheet.append(h("label", { for: "subject" }, "Subject", subject), h("label", { for: "body" }, "Message", body), ...checkNotes(draft),
-    h("div", { class: "row" }, approve, checkButton, button("Skip this time", () => act("/api/skip", { email: plan.to_email }, `Skipped ${plan.to_name}`), "light"),
+  sheet.append(h("label", { for: "subject" }, "Subject", subject), h("label", { for: "body" }, "Message", body), ...checkNotes(draft, plan),
+    h("div", { class: "row" }, approve, checkButton, skip,
       button("Write it again", () => draftOne(plan), "plain")));
   return sheet;
 }
@@ -227,7 +249,14 @@ function copyRow(email) {
 function approvedNote() {
   return approved && h("div", { class: "note good approved" }, h("p", {}, h("b", {}, `Approved for ${approved.name}. `), "Nothing was sent. Copy it into your own mail app if you want to send it."), copyRow(approved.email));
 }
-function checkNotes(draft) {
+async function secondCheck(plan) {
+  const key = keyOf(plan);
+  if (reviewing.has(key)) return;
+  reviewing.add(key); render();
+  try { data = await call("/api/draft/review", { email: plan.to_email }); toast("The second AI has read it"); } catch (error) { toast(error.message, true); }
+  reviewing.delete(key); render();
+}
+function checkNotes(draft, plan) {
   const notes = [];
   if (!draft.ai) notes.push(h("div", { class: "note warn" }, h("b", {}, "This is a plain template, not AI. "), "No AI model gave a draft that passed, so the tool filled in the facts itself."));
   if (draft.problems.length) notes.push(h("div", { class: "note bad" }, h("b", {}, "The checks found problems"), h("ul", {}, ...draft.problems.map(p => h("li", {}, p)))));
@@ -235,7 +264,9 @@ function checkNotes(draft) {
   const review = draft.review;
   if (review.unsupported.length) notes.push(h("div", { class: "note warn" }, h("b", {}, `A second AI (${review.model}) questions this:`), h("ul", {}, ...review.unsupported.map(u => h("li", {}, `“${u.quote}” ${u.reason}`)))));
   else if (review.ran) notes.push(h("p", { class: "soft small" }, `A second AI (${review.model}) found nothing unsupported.`));
-  else if (draft.ai && !draft.edited) notes.push(h("p", { class: "soft small" }, "The second AI check was busy, so it didn't run. The fact checks above did."));
+  else if (!data.ai_off && (draft.ai || draft.edited)) notes.push(h("div", { class: "row" },
+    h("span", { class: "soft small" }, draft.edited ? "The second AI hasn't read your edits." : "The second AI was busy, so it hasn't read this. The fact checks above did run."),
+    button(reviewing.has(keyOf(plan)) ? "Reading…" : "Ask the second AI", () => secondCheck(plan), "light small", reviewing.has(keyOf(plan)))));
   const caught = draft.history.filter(x => x.result === "rejected");
   if (caught.length) notes.push(h("details", {}, h("summary", {}, `${plural(caught.length, "earlier draft")} rejected by the checks`),
     ...caught.map(x => h("div", { class: "note bad", style: "margin-top:8px" }, h("b", {}, x.model), h("ul", {}, ...x.problems.map(p => h("li", {}, p))), h("pre", {}, `${x.subject}\n\n${x.body}`)))));
@@ -384,6 +415,12 @@ function page(text) {
 
 // ---------- start ----------
 
+document.getElementById("undo").addEventListener("click", () => {
+  const what = data.can_undo;
+  approved = null;
+  for (const u of reply.result?.updates || []) if (u.done !== "Ignored.") delete u.done;
+  act("/api/undo", {}, `Undone: ${what}`);
+});
 document.getElementById("reset").addEventListener("click", async () => {
   if (!confirm("Start over? This clears the open file, drafts and log from the tool. Your Excel file isn't touched.")) return;
   approved = null; tab = "overdue"; compare = chosen = null; reply = { person: "", text: "", result: null, busy: false };

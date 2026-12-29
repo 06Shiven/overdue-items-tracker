@@ -191,6 +191,34 @@ class Server(unittest.TestCase):
             (Path(folder) / "autosave.json").write_text("{broken", encoding="utf-8")
             self.assertFalse(server.restore())
 
+    def test_undo_takes_back_each_decision(self):
+        mail = "tara.nguyen@ourcompany.example"
+        draft = self.post("/api/draft", {"email": mail}).get_json()["drafts"][mail]
+        steps = [("/api/approve", {"email": mail, "subject": draft["subject"], "body": draft["body"]}), ("/api/received", {"id": "OI-011"}),
+                 ("/api/skip", {"email": "avery.stone@corvane.example"}), ("/api/fix", {"id": "OI-020", "due": "2026-12-20"}),
+                 ("/api/settings", {"gap_days": 10}),
+                 ("/api/reply/apply", {"id": "OI-001", "kind": "other", "quote": "a note"})]
+        for path, body in steps:
+            with self.subTest(path):
+                before = self.web.get("/api/state").get_json()
+                self.assertEqual(self.post(path, body).status_code, 200)
+                self.assertEqual(self.post("/api/undo", {}).get_json(), before)
+        self.assertEqual(self.post("/api/undo", {}).status_code, 409)
+        self.assertEqual(self.post("/api/received", {"id": "OI-010"}).status_code, 409)    # already received
+        self.assertEqual(self.post("/api/undo", {}).status_code, 409)                       # so nothing to undo
+
+    def test_models_that_copy_a_schema_get_an_example_instead(self):
+        self.assertEqual(ai.example(ai.REVIEW_SCHEMA), {"unsupported": [{"quote": "...", "reason": "..."}]})
+        self.assertEqual(ai.example(ai.REPLY_SCHEMA)["updates"][0]["kind"], "received or promised or question or other")
+
+    def test_second_ai_can_be_asked_again(self):
+        mail = "tara.nguyen@ourcompany.example"
+        self.post("/api/draft", {"email": mail})
+        self.assertEqual(self.post("/api/draft/review", {"email": mail}).status_code, 503)  # AI is off in these tests
+        found = {"ran": True, "model": "test", "unsupported": []}
+        with patch.object(ai, "review_email", lambda *_: found):
+            self.assertEqual(self.post("/api/draft/review", {"email": mail}).get_json()["drafts"][mail]["review"], found)
+
     def test_other_websites_cannot_press_buttons(self):
         self.assertEqual(self.web.post("/api/received", json={"id": "OI-001"}).status_code, 403)
 

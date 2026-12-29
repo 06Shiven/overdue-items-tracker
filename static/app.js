@@ -123,10 +123,14 @@ function render() {
   main.replaceChildren(...{ overdue: overdueView, emails: emailsView, fix: fixView, reply: replyView, log: logView, results: resultsView }[tab]().filter(Boolean));
   const now = tab + (tab === "emails" ? chosen : "");
   if (shown === now) typing();
+  const people = main.querySelector(".people");
+  if (people) { people.scrollTop = peopleAt; people.onscroll = () => { peopleAt = people.scrollTop; }; }
+  const current = tabs.querySelector("[aria-current=true]");
+  if (current.offsetLeft < tabs.scrollLeft || current.offsetLeft + current.offsetWidth > tabs.scrollLeft + tabs.clientWidth) tabs.scrollLeft = current.offsetLeft - 24;
   shown = now;
 }
 // The page is redrawn after every change. This puts back what was being typed, the cursor and the focus.
-let shown = "";
+let shown = "", peopleAt = 0;
 function noteTyping() {
   const at = document.activeElement, inside = main.contains(at), label = at.textContent;
   const typed = [...main.querySelectorAll("input[id]")].filter(i => i.value !== i.defaultValue).map(i => [i.id, i.value, i.defaultValue]);
@@ -195,19 +199,19 @@ function overdueGroup(name, items) {
   return h("section", { class: "group" },
     h("div", { class: "bar" }, h("h3", {}, name, groupBy === "person" ? h("span", { class: "soft small" }, `  ${items[0].organisation}`) : null),
       h("div", { class: "row" }, h("span", { class: "soft" }, `${items.length} overdue`),
-        plan ? button("Open the email", () => { tab = "emails"; compare = null; chosen = keyOf(plan); render(); window.scrollTo(0, 0); }, "plain small") : null)), itemTable(items, false));
+        plan ? button("Open the email", () => { tab = "emails"; compare = null; chosen = keyOf(plan); render(); window.scrollTo(0, 0); showSheet(); }, "plain small") : null)), itemTable(items, false));
 }
 function itemTable(items, soon) {
   const head = ["Item", groupBy === "person" && !soon ? "Project" : "Owed by", "Due", soon ? "" : "Days late", soon ? "" : "Next step", "Holding up", ""];
-  return h("div", { class: "scroll" }, h("table", {},
-    h("colgroup", {}, ...["33%", "14%", "12%", "8%", "13%", "", "130px"].map(w => h("col", { style: w && `width:${w}` }))),
-    h("thead", {}, h("tr", {}, ...head.map(t => h("th", {}, t)))),
+  return h("div", { class: "scroll" }, h("table", { class: "items" },
+    h("colgroup", {}, ...(soon ? ["33%", "20%", "14%", "", "130px"] : ["33%", "14%", "12%", "8%", "13%", "", "130px"]).map(w => h("col", { style: w && `width:${w}` }))),
+    h("thead", {}, h("tr", {}, ...head.map((t, n) => h("th", { hidden: soon && (n === 3 || n === 4) }, t)))),
     h("tbody", {}, ...items.map(i => h("tr", {},
       h("td", {}, i.title, h("div", { class: "soft small" }, i.id, i.priority.toLowerCase() === "high" ? h("b", { class: "high" }, "High priority") : null)),
-      h("td", {}, groupBy === "person" && !soon ? i.project : i.owed_by), h("td", { class: "num" }, day(i.due)),
-      h("td", { class: "num" }, soon ? "" : String(i.days_overdue)),
-      h("td", {}, i.stage ? chip(i.stage) : "", i.next_reminder ? h("div", { class: "soft small" }, `until ${day(i.next_reminder)}`) : null),
-      h("td", {}, i.blocking || h("span", { class: "soft" }, "Not given")),
+      h("td", { "data-label": head[1] }, groupBy === "person" && !soon ? i.project : i.owed_by), h("td", { class: "num", "data-label": "Due" }, day(i.due)),
+      h("td", { class: "num", "data-label": "Days late", hidden: soon }, soon ? "" : String(i.days_overdue)),
+      h("td", { "data-label": "Next step", hidden: soon }, i.stage ? chip(i.stage) : "", i.next_reminder ? h("div", { class: "soft small" }, `until ${day(i.next_reminder)}`) : null),
+      h("td", { "data-label": "Holding up" }, i.blocking || h("span", { class: "soft" }, "Not given")),
       h("td", { class: "end" }, button("Mark received", () => act("/api/received", { id: i.id }, `${i.id} received and off the list`), "light small")))))));
 }
 function settingsBox() {
@@ -275,10 +279,12 @@ function personButton(plan) {
   const key = keyOf(plan), draft = draftOf(plan);
   const status = busy.has(key) ? "Writing and checking…" : data.skipped.includes(key) ? "Skipped this time" : !draft ? "No draft yet"
     : draft.problems.length ? "Has problems to fix" : draft.review.unsupported.length ? "Second AI has a question" : draft.ai && !draft.review.ran ? "Ready, second AI check not run" : "Ready for review";
-  return h("button", { type: "button", "aria-current": String(key === chosen), onclick: () => { chosen = key; render(); } },
+  return h("button", { type: "button", "aria-current": String(key === chosen), onclick: () => { chosen = key; render(); showSheet(); } },
     h("span", { class: "bar" }, h("b", {}, plan.to_name), chip(plan.stage)),
     h("span", { class: "soft small" }, `${plural(plan.items.length, "item")}. ${status}`));
 }
+const narrow = matchMedia("(max-width: 860px)");
+function showSheet() { if (narrow.matches) main.querySelector(".sheet")?.scrollIntoView(); }   // on a phone the email is below the list
 function headerLines(plan) {
   return h("dl", {}, h("dt", {}, "From"), h("dd", {}, plan.from_name), h("dt", {}, "To"), h("dd", {}, `${plan.to_name} <${plan.to_email}>`),
     h("dt", {}, "Copy"), h("dd", {}, plan.cc ? `${plan.cc.name} <${plan.cc.email}>` : "Nobody"));
@@ -306,7 +312,7 @@ function draftSheet(plan) {
   const approve = button(draft.problems.length ? "Approve anyway" : "Approve", async () => {
     if (draft.problems.length && !confirm("This email has problems the checks found. Approve it anyway?")) return;
     const next = nextAfter(key);
-    if (await act("/api/approve", { email: plan.to_email, subject: draft.subject, body: draft.body, override: draft.problems.length > 0 }, `Approved and logged for ${plan.to_name}. Not sent.`)) { delete edits[key]; chosen = next; approved = { name: plan.to_name, email: data.log[data.log.length - 1].email }; render(); }
+    if (await act("/api/approve", { email: plan.to_email, subject: draft.subject, body: draft.body, override: draft.problems.length > 0 }, `Approved and logged for ${plan.to_name}. Not sent.`)) { delete edits[key]; chosen = next; approved = { name: plan.to_name, email: data.log[data.log.length - 1].email }; render(); if (narrow.matches) main.querySelector(".approved")?.scrollIntoView(); }
   });
   const sync = () => { checkButton.hidden = !changed(); approve.disabled = changed(); };
   const typed = () => { edits[key] = { subject: subject.value, body: body.value }; sync(); };
@@ -374,7 +380,7 @@ function fixView() {
     ...items.map(fixLine),
     stuck.length ? h("section", { style: "margin-top:32px" }, h("h2", {}, "Nobody to escalate to"),
       ...stuck.map(p => h("div", { class: "fixline" }, h("div", {}, h("h3", {}, p.to_name), h("p", { class: "soft" }, `${p.organisation}. ${p.flags.find(f => f.startsWith("Nobody"))}`)),
-        h("div", {}, button("Open the email", () => { tab = "emails"; compare = null; chosen = keyOf(p); render(); }, "light"))))) : null];
+        h("div", {}, button("Open the email", () => { tab = "emails"; compare = null; chosen = keyOf(p); render(); window.scrollTo(0, 0); showSheet(); }, "light"))))) : null];
 }
 function fixLine(item) {
   const kinds = item.holds.map(x => x.kind), forms = [];
@@ -519,6 +525,15 @@ document.getElementById("save").addEventListener("click", async e => {
   } catch (error) { toast(error instanceof TypeError ? "The tool's server isn't answering. Is it still running?" : error.message, true); }
 });
 document.getElementById("file").addEventListener("change", e => { const file = e.target.files[0]; e.target.value = ""; if (file) loadFile(file); });
+// After a decision the next person's button lands under the pointer, so the second half of a double click must not press it.
+let lastClick = { time: 0, x: 0, y: 0 };
+main.addEventListener("click", e => {
+  if (!e.detail || !e.target.closest("button")) return;       // detail is 0 for the keyboard
+  const now = Date.now(), same = now - lastClick.time < 500 && Math.abs(e.clientX - lastClick.x) < 6 && Math.abs(e.clientY - lastClick.y) < 6;
+  lastClick = { time: now, x: e.clientX, y: e.clientY };
+  if (same) { e.stopPropagation(); e.preventDefault(); }
+}, true);
+main.addEventListener("keydown", e => { if (e.repeat && e.key === "Enter" && e.target.closest("button")) e.preventDefault(); });   // Enter held down
 document.addEventListener("dragover", e => { e.preventDefault(); main.querySelector(".empty")?.classList.add("over"); });
 document.addEventListener("dragleave", () => main.querySelector(".empty")?.classList.remove("over"));
 document.addEventListener("drop", e => { e.preventDefault(); if (e.dataTransfer.files[0]) loadFile(e.dataTransfer.files[0]); });

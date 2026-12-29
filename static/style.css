@@ -78,7 +78,7 @@ label.btn { display: inline-flex; font-size: 16px; }
 .note.warn { background: var(--firm-bg); color: #4f3000; }
 .note.bad { background: var(--escalate-bg); color: #6d1111; }
 .note ul { margin: 4px 0 0; padding-left: 20px; }
-details summary { cursor: pointer; font-weight: 600; }
+details summary { cursor: pointer; font-weight: 600; padding: 5px 0; }
 details pre { white-space: pre-wrap; font: inherit; background: var(--wash); padding: 12px 14px; border-radius: 6px; margin: 8px 0 0; }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: start; }
 .letter { white-space: pre-wrap; line-height: 1.55; overflow-wrap: anywhere; }
@@ -112,4 +112,22 @@ table.narrow { min-width: 0; max-width: 780px; }
   .mail, .two, .fixline { grid-template-columns: 1fr; }
   .counts { grid-template-columns: repeat(2, 1fr); gap: 12px 0; }
   .counts div { border: 0; padding: 0; }
+}
+@media (max-width: 860px) {
+  .people { max-height: 250px; overflow-y: auto; border-bottom: 1px solid var(--line); }
+  .sheet, .approved { scroll-margin-top: 12px; }
+}
+@media (max-width: 700px) {
+  .wrap { padding-left: 16px; padding-right: 16px; }
+  header { padding-top: 14px; }
+  h1 { font-size: 22px; }
+  .top { gap: 12px; padding-bottom: 12px; } .top > div:first-child { flex-basis: 100%; } .top p { font-size: 14px; line-height: 1.35; }
+  .actions { gap: 8px; } .actions .btn { font-size: 14px; min-height: 38px; padding: 6px 10px; }
+  .counts { grid-template-columns: repeat(3, 1fr); gap: 8px 12px; padding-bottom: 12px; } .counts div { font-size: 13px; line-height: 1.25; } .counts b { font-size: 24px; }
+  main { padding-top: 16px; }
+  /* each item becomes a small card, so nothing hides off to the side */
+  .items { min-width: 0; display: block; } .items thead, .items colgroup { display: none; } .items tbody { display: block; }
+  .items tr { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .items td { display: block; border: 0; padding: 0; } .items td:first-child, .items td.end { grid-column: 1 / -1; } .items td.end { text-align: left; }
+  .items td[data-label]::before { content: attr(data-label); display: block; font-size: 13px; color: var(--soft); }
 }

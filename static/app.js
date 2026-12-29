@@ -4,6 +4,7 @@
 let data = { loaded: false };
 let tab = "overdue", groupBy = "person", chosen = null, compare = null;
 let results = null, approved = null, rulesOpen = false;
+let find = { text: "", step: "", sort: "late" };
 const reviewing = new Set();
 let busy = new Set(), progress = null, reply = { person: "", text: "", result: null, busy: false };
 const edits = {};   // unsaved typing, by recipient
@@ -58,9 +59,12 @@ async function loadFile(file) {
   if (file) form.append("file", file);
   tab = "overdue"; chosen = compare = null; reply = { person: "", text: "", result: null, busy: false };
   for (const key of Object.keys(edits)) delete edits[key];
-  approved = null;
+  approved = null; find = { text: "", step: "", sort: "late" };
   if (await act(file ? "/api/load" : "/api/load?sample=1", form)) toast(`Loaded ${plural(data.counts.total, "item")}`);
 }
+
+const NO_KEY = "Add a free Gemini or Groq key to the .env file in the tool's folder. No restart is needed.";
+const aiOn = () => data.ai_key && !data.ai_off;
 
 // ---------- page frame ----------
 
@@ -95,20 +99,40 @@ function emptyView() {
 // ---------- overdue ----------
 
 function overdueView() {
-  const groups = new Map();
-  for (const item of data.items.filter(i => i.overdue)) {
-    const key = groupBy === "person" ? item.owed_by || "Nobody listed" : item.project;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(item);
-  }
-  const sorted = [...groups].sort((a, b) => groupBy === "project" ? a[0].localeCompare(b[0]) : Math.max(...b[1].map(i => i.days_overdue)) - Math.max(...a[1].map(i => i.days_overdue)));
+  const box = h("div", {}), fill = () => box.replaceChildren(...overdueList().filter(Boolean));
+  const search = h("input", { id: "search", type: "search", placeholder: "Item, person, project or ID", value: find.text, oninput: e => { find.text = e.target.value; fill(); } });
+  const choose = (id, label, key, options) => {
+    const list = h("select", { id, onchange: e => { find[key] = e.target.value; fill(); } }, ...options.map(([value, text]) => h("option", { value }, text)));
+    list.value = find[key];
+    return h("label", { for: id }, label, list);
+  };
+  fill();
   const pick = (id, label) => h("button", { type: "button", "aria-pressed": String(groupBy === id), onclick: () => { groupBy = id; render(); } }, label);
-  const soon = data.items.filter(i => i.due_soon);
   return [
     h("div", { class: "bar" }, h("h2", {}, "What's overdue"), h("div", { class: "switch" }, pick("person", "By person"), pick("project", "By project"))),
     settingsBox(),
     ...data.warnings.map(w => h("p", { class: "note warn" }, w)),
-    ...(sorted.length ? sorted.map(([name, items]) => overdueGroup(name, items)) : [h("p", { class: "note good" }, "Nothing is overdue.")]),
+    h("div", { class: "find" }, h("label", { for: "search" }, "Search", search),
+      choose("step", "Next step", "step", [["", "All"], ...Object.entries(STAGES).map(([value, [text]]) => [value, text])]),
+      choose("sort", "Sort by", "sort", [["late", "Most days late"], ["name", "Name"], ["count", "Most items"], ["high", "High priority first"]])),
+    box];
+}
+function overdueList() {
+  const words = find.text.toLowerCase().split(/\s+/).filter(Boolean), filtering = words.length || find.step;
+  const matches = i => words.every(w => [i.id, i.title, i.owed_by, i.organisation, i.project, i.blocking].join(" ").toLowerCase().includes(w));
+  const groups = new Map(), wanted = data.items.filter(i => i.overdue && matches(i) && (!find.step || i.stage === find.step));
+  for (const item of wanted) {
+    const key = groupBy === "person" ? item.owed_by || "Nobody listed" : item.project;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  }
+  const latest = list => Math.max(...list.map(i => i.days_overdue)), high = list => list.filter(i => i.priority === "High").length;
+  const byName = (a, b) => a[0].localeCompare(b[0]), order = { late: (a, b) => latest(b[1]) - latest(a[1]) || byName(a, b), name: byName,
+    count: (a, b) => b[1].length - a[1].length || byName(a, b), high: (a, b) => high(b[1]) - high(a[1]) || latest(b[1]) - latest(a[1]) };
+  const sorted = [...groups].sort(order[find.sort]), soon = find.step ? [] : data.items.filter(i => i.due_soon && matches(i));
+  return [
+    filtering ? h("p", { class: "soft found" }, `${plural(wanted.length, "overdue item")} found. `, button("Clear", () => { find.text = find.step = ""; render(); }, "plain small")) : null,
+    ...(sorted.length ? sorted.map(([name, items]) => overdueGroup(name, items)) : filtering ? [] : [h("p", { class: "note good" }, "Nothing is overdue.")]),
     soon.length ? h("section", { class: "group" }, h("div", { class: "bar" }, h("h3", {}, "Coming up: not late yet")), itemTable(soon, true)) : null,
   ];
 }
@@ -175,9 +199,9 @@ function emailsView() {
   const bar = h("div", { class: "bar" },
     h("div", {}, h("h2", {}, "One email per person"), h("p", { class: "soft" }, `AI writes, code checks every fact, you decide. Nothing is sent. ${tally()}`)),
     h("div", { class: "row" },
-      button(data.ai_off ? "AI is off: turn on" : "Test with AI off", () => act("/api/ai", { off: !data.ai_off }, data.ai_off ? "AI is on" : "AI is off. New drafts use the template."), "plain"),
+      data.ai_key && button(data.ai_off ? "AI is off: turn on" : "Test with AI off", () => act("/api/ai", { off: !data.ai_off }, data.ai_off ? "AI is on" : "AI is off. New drafts use the template."), "plain"),
       button(compare ? "Back to the list" : "Compare two", () => { compare = compare ? null : pickPair(); render(); }, "light"),
-      button(progress ? `Drafting ${progress.done} of ${progress.total}` : data.ai_off ? "Draft all from the template" : "Draft all with AI", draftAll, "", !!progress)));
+      button(progress ? `Drafting ${progress.done} of ${progress.total}` : aiOn() ? "Draft all with AI" : "Draft all from the template", draftAll, "", !!progress)));
   if (compare) return [bar, h("div", { class: "two" }, compareSide(0), compareSide(1))];
   return [bar, approvedNote(), h("div", { class: "mail" }, h("div", { class: "people" }, ...data.plans.map(personButton)), draftSheet(plan))];
 }
@@ -217,7 +241,7 @@ function draftSheet(plan) {
   }, "light", data.skipped.includes(key));
   if (!draft) {
     sheet.append(h("div", {}, h("h3", {}, "Facts the AI will get"), h("ul", {}, ...plan.items.map(i => h("li", {}, `${i.title} (${i.project}), due ${day(i.due)} `, chip(i.stage))))),
-      h("div", { class: "row" }, button(data.ai_off ? "Draft from the template" : "Draft with AI", () => draftOne(plan)), skip));
+      h("div", { class: "row" }, button(aiOn() ? "Draft with AI" : "Draft from the template", () => draftOne(plan)), skip));
     return sheet;
   }
   const text = edits[key] || { subject: draft.subject, body: draft.body };
@@ -258,13 +282,13 @@ async function secondCheck(plan) {
 }
 function checkNotes(draft, plan) {
   const notes = [];
-  if (!draft.ai) notes.push(h("div", { class: "note warn" }, h("b", {}, "This is a plain template, not AI. "), "No AI model gave a draft that passed, so the tool filled in the facts itself."));
+  if (!draft.ai) notes.push(h("div", { class: "note warn" }, h("b", {}, "This is a plain template, not AI. "), !data.ai_key ? `No AI key is set. ${NO_KEY}` : data.ai_off ? "AI is turned off, so the tool filled in the facts itself." : "No AI model gave a draft that passed, so the tool filled in the facts itself."));
   if (draft.problems.length) notes.push(h("div", { class: "note bad" }, h("b", {}, "The checks found problems"), h("ul", {}, ...draft.problems.map(p => h("li", {}, p)))));
   else notes.push(h("div", { class: "note good" }, h("b", {}, "Fact checks passed. "), `Items, due dates, names, copies, tone and deadlines match the register. ${draft.edited ? "Edited by you" : "Written by " + draft.model}.`));
   const review = draft.review;
   if (review.unsupported.length) notes.push(h("div", { class: "note warn" }, h("b", {}, `A second AI (${review.model}) questions this:`), h("ul", {}, ...review.unsupported.map(u => h("li", {}, `“${u.quote}” ${u.reason}`)))));
   else if (review.ran) notes.push(h("p", { class: "soft small" }, `A second AI (${review.model}) found nothing unsupported.`));
-  else if (!data.ai_off && (draft.ai || draft.edited)) notes.push(h("div", { class: "row" },
+  else if (aiOn() && (draft.ai || draft.edited)) notes.push(h("div", { class: "row" },
     h("span", { class: "soft small" }, draft.edited ? "The second AI hasn't read your edits." : "The second AI was busy, so it hasn't read this. The fact checks above did run."),
     button(reviewing.has(keyOf(plan)) ? "Reading…" : "Ask the second AI", () => secondCheck(plan), "light small", reviewing.has(keyOf(plan)))));
   const caught = draft.history.filter(x => x.result === "rejected");
@@ -284,7 +308,7 @@ function compareSide(n) {
   pick.value = keyOf(plan);
   return h("div", { class: "sheet" }, pick, h("div", {}, chip(plan.stage)), headerLines(plan),
     ...(draft ? [h("h3", {}, draft.subject), h("div", { class: "letter" }, draft.body), h("p", { class: "soft small" }, `Written by ${draft.model}`)]
-      : [busy.has(keyOf(plan)) ? h("p", { class: "note" }, "Writing…") : button("Draft with AI", () => draftOne(plan))]));
+      : [busy.has(keyOf(plan)) ? h("p", { class: "note" }, "Writing…") : button(aiOn() ? "Draft with AI" : "Draft from the template", () => draftOne(plan))]));
 }
 
 // ---------- items a person must fix ----------
@@ -343,7 +367,7 @@ async function readReply() {
 function replyResult() {
   const r = reply.result;
   if (!r) return [h("p", { class: "soft" }, "Suggestions appear here.")];
-  if (!r.ok) return [h("div", { class: "note warn" }, h("b", {}, "No AI model is available right now. "), "Read the reply yourself, then use Mark received on the Overdue tab.")];
+  if (!r.ok) return [h("div", { class: "note warn" }, h("b", {}, !data.ai_key ? "No AI key is set. " : data.ai_off ? "AI is turned off. " : "No AI model is available right now. "), (data.ai_key ? "" : NO_KEY + " ") + "For now, read the reply yourself, then use Mark received on the Overdue tab.")];
   return [
     r.updates.length ? null : h("p", { class: "note" }, "No update is backed by this reply."),
     ...r.updates.map(u => {

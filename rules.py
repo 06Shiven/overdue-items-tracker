@@ -355,6 +355,12 @@ def export(book: Book, log: list[dict]) -> bytes:
             for name, value in (("Email", contact.email), ("Escalation contact", contact.escalation_name),
                                 ("Escalation email", contact.escalation_email)):
                 sheet.cell(row, header[name]).value = value or None
+    sheet = wb["Settings"]
+    for name, value in (("Days between reminders", book.settings.gap_days), ("Reminders before escalation", book.settings.escalate_after),
+                        ("Heads-up window (days)", book.settings.heads_up_days)):
+        cell = next((row[0] for row in sheet.iter_rows() if _text(row[0].value) == name), None)
+        sheet.cell(cell.row if cell else sheet.max_row + 1, 1, name)
+        sheet.cell(cell.row if cell else sheet.max_row, 2, value)
     if "Change log" in wb.sheetnames:
         del wb["Change log"]
     sheet = wb.create_sheet("Change log")

@@ -24,11 +24,19 @@ def load_env(path: Path = Path(__file__).with_name(".env")) -> None:
     if path.exists():
         for line in path.read_text(encoding="utf-8").splitlines():
             key, found, value = line.partition("=")
-            if found and not key.strip().startswith("#"):
+            if found and value.strip() and not key.strip().startswith("#"):
                 os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
 
 
 load_env()
+
+
+def has_key() -> bool:
+    """Reads .env again if there is no key yet, so adding one doesn't need a restart."""
+    names = ("GEMINI_API_KEY", "GROQ_API_KEY")
+    if not any(os.environ.get(n) for n in names):
+        load_env()
+    return any(os.environ.get(n) for n in names)
 
 
 class AIUnavailable(RuntimeError):

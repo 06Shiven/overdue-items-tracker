@@ -219,6 +219,11 @@ class Server(unittest.TestCase):
         with patch.object(ai, "review_email", lambda *_: found):
             self.assertEqual(self.post("/api/draft/review", {"email": mail}).get_json()["drafts"][mail]["review"], found)
 
+    def test_changed_rules_are_kept_in_the_saved_file(self):
+        self.post("/api/settings", {"gap_days": 10, "escalate_after": 3, "heads_up_days": 5})
+        again = rules.load(self.web.get("/api/export").data).settings
+        self.assertEqual((again.gap_days, again.escalate_after, again.heads_up_days), (10, 3, 5))
+
     def test_other_websites_cannot_press_buttons(self):
         self.assertEqual(self.web.post("/api/received", json={"id": "OI-001"}).status_code, 403)
 

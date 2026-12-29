@@ -105,9 +105,9 @@ def check_email(subject: str, body: str, plan: dict, everyone: set[str], other_t
 
     if not subject.strip():
         problems.append("There is no subject line.")
-    words = len(body.split())
-    if words < 25 or words > 330:
-        problems.append(f"The email is {words} words long. It should be 25 to 330.")
+    words, most = len(body.split()), 280 + 50 * len(items)    # more items need a longer email
+    if words < 25 or words > most:
+        problems.append(f"The email is {words} words long. It should be 25 to {most}.")
 
     # right people
     if plan["to_name"].split()[0].lower() not in flat(body)[:80]:

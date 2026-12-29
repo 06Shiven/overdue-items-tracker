@@ -6,20 +6,28 @@ Hackathon entry. A prototype using made-up data only. **It never sends email.**
 
 ## Start it
 
-You need Python 3.11 or newer.
+You need [Python](https://www.python.org/downloads/) 3.11 or newer.
 
-```
-python -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt
-copy .env.example .env
-.venv\Scripts\python app.py
-```
+1. **Get the code.** On the repo page, click **Code**, then **Download ZIP**, and unzip it. Or use `git clone`.
+2. **Open a terminal in that folder**, the one with `app.py` in it, and run:
 
-On a Mac or Linux, use `.venv/bin/python` and `cp` instead.
+   ```
+   python -m venv .venv
+   .venv\Scripts\python -m pip install -r requirements.txt
+   copy .env.example .env
+   ```
 
-Put your own free keys in `.env`: one from [Google AI Studio](https://aistudio.google.com/apikey) and one from [Groq](https://console.groq.com/keys). Either one is enough. Then open http://127.0.0.1:5000 and click **Load the sample**.
+   On a Mac or Linux, use `python3 -m venv .venv`, then `.venv/bin/python` and `cp`.
+3. **Add a free AI key.** Open `.env` in a text editor and paste in a key from [Google AI Studio](https://aistudio.google.com/apikey), [Groq](https://console.groq.com/keys), or both. Both works best, because each has limits.
+4. **Start it**, then open http://127.0.0.1:5000 and click **Load the sample**.
 
-It also starts without keys, but the emails then come from a plain template that is labelled "not AI".
+   ```
+   .venv\Scripts\python app.py
+   ```
+
+You can skip step 3. The tool still works, but emails come from a plain template that is labelled "not AI".
+
+If port 5000 is taken, the tool says so. Set another one first: `set PORT=5001` in Command Prompt, `$env:PORT=5001` in PowerShell, or `export PORT=5001` on a Mac.
 
 ## What it does
 

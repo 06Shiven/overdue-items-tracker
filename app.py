@@ -4,7 +4,10 @@ from __future__ import annotations
 import base64
 import io
 import json
+import logging
 import os
+import socket
+import sys
 import threading
 from dataclasses import asdict
 from datetime import date
@@ -13,6 +16,7 @@ from pathlib import Path
 
 from flask import Flask, jsonify, request, send_file, send_from_directory
 from werkzeug.exceptions import HTTPException
+from werkzeug.serving import make_server
 
 import ai
 import rules
@@ -179,7 +183,7 @@ def snapshot():
     if request.method == "POST":
         save()
     return jsonify(loaded=True, filename=state.filename, drafts=state.drafts, log=state.log, skipped=sorted(state.skipped),
-                   ai_off=bool(ai.switched_off), can_undo=undo_label(), autosaved=app.config["AUTOSAVE"] is not None and not state.save_failed, **data)
+                   ai_off=bool(ai.switched_off), ai_key=ai.has_key(), can_undo=undo_label(), autosaved=app.config["AUTOSAVE"] is not None and not state.save_failed, **data)
 
 
 def undo_label() -> str:
@@ -513,9 +517,35 @@ def export():
                      mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
-if __name__ == "__main__":
+def port_in_use(port: int) -> bool:
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
+def main() -> None:
+    try:
+        port = int(os.environ.get("PORT") or 5000)
+    except ValueError:
+        sys.exit("\n  PORT must be a number, such as 5001.\n")
+    # Windows lets two programs share a port, and two copies would overwrite each other's saved work.
+    if port_in_use(port):
+        sys.exit(f"\n  Something is already running at http://127.0.0.1:{port}\n"
+                 "  If it's this tool, just open that address. If not, set PORT to another number, such as 5001, and start again.\n")
     app.config["AUTOSAVE"] = ROOT / "autosave.json"
     if restore():
         print("\n  Picked up where you left off. Use Start over on the page to clear it.")
-    print("\n  Outstanding Items Chaser is running at http://127.0.0.1:5000\n  Press Ctrl+C to stop.\n")
-    app.run(host="127.0.0.1", port=5000, threaded=True)
+    logging.getLogger("werkzeug").setLevel(logging.ERROR)
+    server = make_server("127.0.0.1", port, app, threaded=True)
+    print(f"\n  Outstanding Items Chaser is running. Open http://127.0.0.1:{port} in your browser.")
+    if not ai.has_key():
+        print("  No AI key found, so emails will use a plain template. Add a key to the .env file to turn AI on.")
+    print("  Press Ctrl+C to stop.\n", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("  Stopped. Your work is saved.")
+
+
+if __name__ == "__main__":
+    main()

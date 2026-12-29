@@ -160,6 +160,22 @@ class Server(unittest.TestCase):
         self.assertEqual((book.item("OI-001").status, book.item("OI-001").received), ("Received", date(2026, 12, 29)))
         self.assertIn("Change log", openpyxl.load_workbook(io.BytesIO(saved)).sheetnames)
 
+    def test_odd_requests_get_a_clear_answer_not_a_crash(self):
+        cases = [("/api/draft", []), ("/api/fix", {"id": "OI-020", "due": "0001-01-01"}), ("/api/settings", {"gap_days": 7.9}),
+                 ("/api/reply/apply", {"id": "OI-001", "kind": "weird", "quote": "x"}),
+                 ("/api/escalation", {"person": "Omar Haddad", "name": "Omar Haddad", "email": "someone@else.example"})]
+        for path, body in cases:
+            with self.subTest(path):
+                answer = self.post(path, body)
+                self.assertEqual(answer.status_code, 400)
+                self.assertTrue(answer.get_json()["error"])
+
+    def test_log_keeps_names_and_rule_changes(self):
+        self.post("/api/fix", {"id": "OI-019", "email": "felix@cedar.example"})
+        log = self.post("/api/settings", {"gap_days": 10}).get_json()["log"]
+        self.assertIn("Felix Arsenault", log[0]["detail"])
+        self.assertIn("10 days between reminders", log[1]["detail"])
+
     def test_other_websites_cannot_press_buttons(self):
         self.assertEqual(self.web.post("/api/received", json={"id": "OI-001"}).status_code, 403)
 

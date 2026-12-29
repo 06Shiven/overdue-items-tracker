@@ -35,7 +35,7 @@ header { background: var(--blue); color: #fff; padding: 22px 0 0; }
 :focus-visible, .hidden:focus-visible + .btn { outline: 3px solid #f0a500; outline-offset: 2px; }
 
 nav { display: flex; gap: 4px; border-bottom: 1px solid var(--line); overflow-x: auto; margin-top: 10px; }
-nav button { font: inherit; font-weight: 600; background: none; border: 0; border-bottom: 3px solid transparent; padding: 12px 14px;
+nav button { flex: none; font: inherit; font-weight: 600; background: none; border: 0; border-bottom: 3px solid transparent; padding: 12px 14px;
   color: var(--soft); cursor: pointer; white-space: nowrap; }
 nav button[aria-current=true] { color: var(--blue); border-color: var(--blue); }
 

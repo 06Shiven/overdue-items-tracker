@@ -38,8 +38,23 @@ PLANTED = [
     ("signed by the wrong person", "Bianca Rossi", "Thank you,\nReid Calloway", "Thank you,\nDana Kessler"),
     ("placeholder left in", "Bianca Rossi", "I hope you're well.", "I hope you're well. [add detail]"),
     ("blames our side", "Avery Stone", "Our earlier reminders haven't", "We missed the dates we discussed. Our earlier reminders haven't"),
+    ("claims we agreed something", "Avery Stone", "Our earlier reminders haven't", "We've missed our date. Our earlier reminders haven't"),
+    ("lateness wrong in weeks", "Avery Stone", "Please reply", "This is now six weeks late. Please reply"),
+    ("wrong reminder number", "Avery Stone", "Please reply", "This is our fifth reminder. Please reply"),
+    ("wrong count of messages", "Avery Stone", "Please reply", "I have written to you four times. Please reply"),
+    ("invented cost", "Avery Stone", "Please reply", "This has cost us thousands. Please reply"),
+    ("invented consequence", "Avery Stone", "Please reply", "We will find another supplier. Please reply"),
     ("invented phone number", "Bianca Rossi", "let me know", "call 613-555-0199 or let me know"),
 ]
+
+# Deadlines nobody gave us, in the many ways people write them
+LOOSE = ["by early January", "by the 5th", "by the end of January", "in two weeks", "by noon", "over the weekend", "before our next meeting",
+         "by month-end", "by mid-January", "in 48 hours", "by January", "in a few days", "by 3 pm", "early in the new year"]
+# True or harmless wording that must not be blocked
+FINE = [("Avery Stone", "The first item is three weeks late. Please reply"), ("Avery Stone", "This is our third reminder about the first item. Please reply"),
+        ("Avery Stone", "I have followed up twice. Please reply"), ("Avery Stone", "I have chased this more than once. Please reply"),
+        ("Avery Stone", "You had mentioned December 11 and then December 18. Please reply"),
+        ("Avery Stone", "I understand you're busy, but please reply"), ("Avery Stone", "If the date has changed, tell me why. Please reply")]
 
 
 class EmailChecks(unittest.TestCase):
@@ -60,6 +75,16 @@ class EmailChecks(unittest.TestCase):
         for what, name, old, new in PLANTED:
             with self.subTest(what):
                 self.assertTrue(self.problems(name, old, new), "this mistake got through")
+
+    def test_loosely_worded_deadlines_are_caught(self):
+        for words in LOOSE:
+            with self.subTest(words):
+                self.assertTrue(self.problems("Avery Stone", "Please reply", f"Please reply {words}"))
+
+    def test_true_statements_are_not_blocked(self):
+        for name, words in FINE:
+            with self.subTest(words):
+                self.assertEqual(self.problems(name, "Please reply", words), [])
 
 
 class ReplyChecks(unittest.TestCase):

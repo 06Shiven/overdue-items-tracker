@@ -94,9 +94,13 @@ def _date(value, label: str, problems: list[str]) -> date | None:
         return value.date()
     if isinstance(value, date):
         return value
-    try:
-        return date.fromisoformat(_text(value))
-    except ValueError:
+    # Only formats with one possible meaning. 03/04/2026 could be March or April, so a person decides.
+    for style in ("%Y-%m-%d", "%Y/%m/%d", "%b %d, %Y", "%B %d, %Y", "%d %b %Y", "%d %B %Y"):
+        try:
+            return datetime.strptime(_text(value), style).date()
+        except ValueError:
+            continue
+    else:
         problems.append(f"{label} can't be read as a date: “{_text(value)}”")
         return None
 
@@ -209,6 +213,10 @@ def holds(item: Item, book: Book) -> list[dict]:
         found.append({"kind": "status", "text": "Marked open, but it also has a received date."})
     if not item.owed_by:
         found.append({"kind": "owner", "text": "Nobody is listed as owing this item."})
+    if not item.title:
+        found.append({"kind": "blank", "text": "The item has no name, so an email couldn't say what's missing."})
+    if not item.requested_by:
+        found.append({"kind": "blank", "text": "Nobody is listed as requesting this, so there's no one to send from."})
     if item.due is None:
         if not any("Date due" in p for p in item.problems):
             found.append({"kind": "due", "text": "No due date, so it can't be called overdue. Please add one."})
@@ -280,6 +288,9 @@ def plan_emails(book: Book) -> list[dict]:
         others = sorted({i.requested_by for i in group} - {lead.requested_by})
         if others:
             flags.append(f"Also covers items requested by {', '.join(others)}, who should agree before it goes.")
+        sharing = sorted({i.owed_by for i in group} - {lead.owed_by})
+        if sharing:
+            flags.append(f"This address is also used by {', '.join(sharing)}, whose items are included. Check who should get this.")
         plans.append({
             "to_name": lead.owed_by, "to_email": address(lead, book), "organisation": lead.organisation,
             "internal": lead.party_type.lower() == "internal", "stage": top, "from_name": lead.requested_by,

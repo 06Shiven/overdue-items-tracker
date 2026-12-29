@@ -165,7 +165,7 @@ function emailsView() {
     h("div", { class: "row" },
       button(data.ai_off ? "AI is off: turn on" : "Test with AI off", () => act("/api/ai", { off: !data.ai_off }, data.ai_off ? "AI is on" : "AI is off. New drafts use the template."), "plain"),
       button(compare ? "Back to the list" : "Compare two", () => { compare = compare ? null : pickPair(); render(); }, "light"),
-      button(progress ? `Drafting ${progress.done} of ${progress.total}` : "Draft all with AI", draftAll, "", !!progress)));
+      button(progress ? `Drafting ${progress.done} of ${progress.total}` : data.ai_off ? "Draft all from the template" : "Draft all with AI", draftAll, "", !!progress)));
   if (compare) return [bar, h("div", { class: "two" }, compareSide(0), compareSide(1))];
   return [bar, h("div", { class: "mail" }, h("div", { class: "people" }, ...data.plans.map(personButton)), draftSheet(plan))];
 }
@@ -193,7 +193,7 @@ function draftSheet(plan) {
   if (busy.has(key)) { sheet.append(h("p", { class: "note" }, "Writing the email, then checking every date, item and name…")); return sheet; }
   if (!draft) {
     sheet.append(h("div", {}, h("h3", {}, "Facts the AI will get"), h("ul", {}, ...plan.items.map(i => h("li", {}, `${i.title} (${i.project}), due ${day(i.due)} `, chip(i.stage))))),
-      h("div", { class: "row" }, button("Draft with AI", () => draftOne(plan))));
+      h("div", { class: "row" }, button(data.ai_off ? "Draft from the template" : "Draft with AI", () => draftOne(plan))));
     return sheet;
   }
   const text = edits[key] || { subject: draft.subject, body: draft.body };

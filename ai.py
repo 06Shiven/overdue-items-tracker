@@ -16,7 +16,7 @@ from checks import check_email, check_reply_updates, flat, pretty
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent"
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 WRITERS = [("gemini", "gemini-3.5-flash-lite"), ("groq", "openai/gpt-oss-120b"), ("groq", "qwen/qwen3.8-27b")]
-REVIEWERS = [("groq", "openai/gpt-oss-20b"), ("gemini", "gemini-3.5-flash-lite")]
+REVIEWERS = [("groq", "openai/gpt-oss-20b"), ("groq", "qwen/qwen3.8-27b"), ("gemini", "gemini-3.5-flash-lite")]
 TEMPLATE = "Template, no AI"
 
 

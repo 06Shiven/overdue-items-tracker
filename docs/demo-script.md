@@ -24,7 +24,7 @@ Target: about 2 minutes 30 seconds. Nothing after 3 minutes is scored.
 | 1:48 | Remove it, **Check my edits**, then **Approve** | **Step 4.** "Approved and logged. Nothing is really sent." |
 | 1:56 | Open **Overdue**, click **Mark received** on one item | "Received, and it leaves the list." |
 | 2:03 | Open **Read a reply**, choose **Avery Stone**, paste the reply below, click **Read with AI** | "Our best extra: paste a reply, and AI suggests the updates. Each one must quote the person's own words." |
-| 2:20 | Show the results in `docs/ai-test-results/` on the repo page, zoomed in with the account name out of view | Read out the numbers from the latest run, including the misses. |
+| 2:20 | Stay on the tool. Don't open GitHub: the account name shows at the top of the page | Read out the numbers from `docs/ai-test-results/`, including the misses. |
 | 2:30 | End | "It doesn't send email or read inboxes, it forgets changes when it stops unless you save the Excel file, and its date checks only understand English." |
 
 Reply to paste:
@@ -32,5 +32,7 @@ Reply to paste:
 > Hi Dana, the stormwater response is attached. The grading plan needs one more review, you'll have it January 6.
 
 ## If the AI services are busy
+
+Each Groq model allows 100 requests a day, and one **Draft all with AI** uses about 13 of the second AI's. Do no more than two full practice runs before recording.
 
 The tool tries three models in turn. If all fail, it fills in a plain template and labels it "not AI". Don't present that as AI. Wait a minute and click **Write it again**.

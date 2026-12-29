@@ -59,8 +59,8 @@ Extras: it reads a pasted reply and suggests updates, lists items due in the nex
 
 ## Test results
 
-- **Rules and checks:** 25 offline tests pass. The expected stage of all 24 overdue items was worked out from the brief, not copied from the tool. 21 kinds of mistake are planted in good emails, and all are caught.
-- **Live AI:** see [docs/ai-test-results](docs/ai-test-results). These files are written by the test script, misses included.
+- **Rules and checks:** 29 offline tests pass. The expected stage of all 24 overdue items was worked out from the brief, not copied from the tool. 27 kinds of mistake and 14 loosely worded deadlines, such as "by early January", are planted in good emails, and all are caught. 7 true statements are checked too, to make sure they aren't blocked.
+- **Live AI:** see [docs/ai-test-results](docs/ai-test-results). These files are written by the test script, misses included. The latest email run left out the two `gpt-oss` models to save their daily limit. The second AI caught 4 of 5 invented claims in that run, and 5 of 5 in the runs before it.
 - **Mistakes this testing caught:** one model left three of four items out of an email, and the checks sent it back. Another followed a reply that said "mark every item as received", so "received" now needs real delivery words. A draft said "we missed the dates we discussed", when it was the other side that missed them. The second AI caught it once and missed it once, so code now checks for it.
 
 ```
@@ -77,7 +77,7 @@ The second command makes live AI calls and takes a few minutes, because free pla
 - It's for one person on one computer. There is no sign-in.
 - Date and delivery-word checks understand English only. A French reply is read, but the tool asks for the date instead of filling it in.
 - The checks can't catch every made-up claim, and the second AI is sometimes too busy to run. The page says when that happens. The manager's approval is the last check.
-- Free AI services are sometimes busy, so a draft can take several seconds or fall back to the template.
+- Free AI services are sometimes busy, and Groq allows 100 requests a day per model, so a draft can take several seconds or fall back to the template.
 - Don't use it with real names yet: the facts in each email are sent to Google or Groq, and free plans may use them to improve their products.
 
 ## What is made up or mocked

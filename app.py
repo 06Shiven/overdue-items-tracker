@@ -7,6 +7,7 @@ from datetime import date
 from pathlib import Path
 
 from flask import Flask, jsonify, request, send_file, send_from_directory
+from werkzeug.exceptions import HTTPException
 
 import ai
 import rules
@@ -51,11 +52,24 @@ def on_too_big(_):
     return jsonify(error="That file is over 10 MB. This tool expects a small register."), 413
 
 
+@app.errorhandler(HTTPException)
+def on_other_problem(error):
+    return jsonify(error=f"The tool couldn't do that ({error.code} {error.name})."), error.code
+
+
 @app.before_request
 def same_page_only():
     """Other websites open in the same browser must not be able to press buttons here."""
     if request.method == "POST" and request.headers.get("X-Chaser") != "1":
         raise Problem("This request didn't come from the tool's own page.", 403)
+
+
+def sent() -> dict:
+    """The JSON the page sent, or a clear error."""
+    data = request.get_json(force=True, silent=True)
+    if not isinstance(data, dict):
+        raise Problem("That request couldn't be read.")
+    return data
 
 
 def book() -> rules.Book:
@@ -127,27 +141,31 @@ def load():
 
 @app.post("/api/settings")
 def settings():
-    data = request.get_json(force=True)
+    data = sent()
     limits = {"gap_days": (0, 90), "escalate_after": (1, 10), "heads_up_days": (0, 60)}
     values = {}
     for name, (low, high) in limits.items():
         if name in data:
             try:
-                values[name] = int(data[name])
-            except (TypeError, ValueError):
+                values[name] = int(str(data[name]))
+            except ValueError:
                 raise Problem("Settings must be whole numbers.") from None
             if not low <= values[name] <= high:
                 raise Problem(f"That setting must be between {low} and {high}.")
     with lock:
-        for name, value in values.items():
-            setattr(book().settings, name, value)
+        rules_now = book().settings
+        if any(getattr(rules_now, name) != value for name, value in values.items()):
+            for name, value in values.items():
+                setattr(rules_now, name, value)
+            record("Rules changed", [], f"{rules_now.gap_days} days between reminders, {rules_now.escalate_after} reminders before "
+                                        f"escalation, {rules_now.heads_up_days}-day heads-up.")
         return snapshot()
 
 
 @app.post("/api/ai")
 def ai_switch():
     ai.switched_off.clear()
-    if request.get_json(force=True).get("off"):
+    if sent().get("off"):
         ai.switched_off.update({"gemini", "groq"})
     with lock:
         return snapshot()
@@ -155,7 +173,7 @@ def ai_switch():
 
 @app.post("/api/draft")
 def draft():
-    email = str(request.get_json(force=True).get("email", ""))
+    email = str(sent().get("email", ""))
     with lock:
         plan, version = find_plan(email), state.version
         people, titles = names_and_titles(book())
@@ -173,7 +191,7 @@ def draft():
 
 @app.post("/api/draft/edit")
 def edit_draft():
-    data = request.get_json(force=True)
+    data = sent()
     email = str(data.get("email", "")).lower()
     with lock:
         plan, current = find_plan(email), state.drafts.get(email)
@@ -190,7 +208,7 @@ def edit_draft():
 
 @app.post("/api/approve")
 def approve():
-    data = request.get_json(force=True)
+    data = sent()
     email = str(data.get("email", "")).lower()
     with lock:
         plan, current = find_plan(email), state.drafts.get(email)
@@ -218,7 +236,7 @@ def approve():
 
 @app.post("/api/skip")
 def skip():
-    email = str(request.get_json(force=True).get("email", "")).lower()
+    email = str(sent().get("email", "")).lower()
     with lock:
         plan = find_plan(email)
         state.drafts.pop(email, None)
@@ -238,7 +256,7 @@ def open_item(item_id: str) -> rules.Item:
 
 @app.post("/api/received")
 def received():
-    item_id = str(request.get_json(force=True).get("id", ""))
+    item_id = str(sent().get("id", ""))
     with lock:
         item = open_item(item_id)
         item.status, item.received = "Received", book().settings.today
@@ -249,7 +267,7 @@ def received():
 @app.post("/api/fix")
 def fix():
     """A person fills in a missing or wrong detail."""
-    data = request.get_json(force=True)
+    data = sent()
     with lock:
         item = open_item(str(data.get("id", "")))
         done = []
@@ -258,6 +276,8 @@ def fix():
                 due = date.fromisoformat(str(data["due"]))
             except ValueError:
                 raise Problem("Enter the due date as a full date.") from None
+            if not 2000 <= due.year <= 2100:
+                raise Problem("Check the year in that due date.")
             if due == item.due:
                 item.due_confirmed = True
                 done.append(f"due date {pretty(due)} confirmed as right")
@@ -278,13 +298,14 @@ def fix():
             done.append(f"email for {item.owed_by} set to {email}")
         if not done:
             raise Problem("Nothing was changed.")
-        record("Detail fixed by a person", [item.id], "; ".join(done).capitalize() + ".")
+        detail = "; ".join(done)
+        record("Detail fixed by a person", [item.id], detail[0].upper() + detail[1:] + ".")
         return snapshot()
 
 
 @app.post("/api/escalation")
 def escalation():
-    data = request.get_json(force=True)
+    data = sent()
     person, name, email = (str(data.get(k, "")).strip() for k in ("person", "name", "email"))
     if not name or not rules.EMAIL_RE.match(email):
         raise Problem("Enter a name and a full email address.")
@@ -292,6 +313,8 @@ def escalation():
         contact = book().contacts.get(person)
         if contact is None:
             raise Problem(f"{person} isn't in the Contacts tab.", 404)
+        if name.lower() == person.lower() or email.lower() == contact.email.lower():
+            raise Problem(f"{person} can't be their own escalation contact.")
         contact.escalation_name, contact.escalation_email = name, email
         record("Detail fixed by a person", [], f"Escalation contact for {person} set to {name} <{email}>.")
         return snapshot()
@@ -299,7 +322,7 @@ def escalation():
 
 @app.post("/api/reply")
 def read_reply():
-    data = request.get_json(force=True)
+    data = sent()
     person, text = str(data.get("person", "")), str(data.get("text", "")).strip()
     if len(text) < 5:
         raise Problem("Paste the reply first.")
@@ -315,8 +338,10 @@ def read_reply():
 
 @app.post("/api/reply/apply")
 def apply_reply():
-    data = request.get_json(force=True)
+    data = sent()
     kind, quote = str(data.get("kind", "")), str(data.get("quote", ""))[:300]
+    if kind not in ("received", "promised", "question", "other"):
+        raise Problem("That isn't a type of update the tool knows.")
     with lock:
         item, today = open_item(str(data.get("id", ""))), book().settings.today
         if kind == "received":

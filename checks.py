@@ -23,12 +23,27 @@ VAGUE_DEADLINE = re.compile(
     r"(?:this|next|coming) (?:week|month)|eod|cob|"
     r"within (?:the next )?(?:\w+[- ])?(?:\w+ )?(?:hours?|days?|weeks?)|"
     r"in the next (?:\w+ )?(?:hours?|days?|weeks?)|by today|before the (?:holidays?|new year))\b", re.I)
+_NAMES = "|".join(MONTHS)
+_COUNT = r"(?:\d+|an?|one|two|three|four|five|six|seven|ten|a few|a couple of|several|the coming)"
+LOOSE_DEADLINE = re.compile(
+    rf"\b(?:(?:early|mid|late)[- ](?:in )?(?:{_NAMES})|(?:end|start|beginning|middle) of (?:{_NAMES})|(?:by|before) (?:{_NAMES})\b(?! \d)|"
+    r"(?:by|before) the \d{1,2}(?:st|nd|rd|th)\b(?! (?:submission|review|draft|round))|"
+    rf"in {_COUNT} (?:business |working )?(?:hours?|days?|weeks?|months?)|"
+    r"(?:by|before|at) (?:noon|midnight|lunch\w*|\d{1,2}(?::\d\d)? ?(?:am|pm|a\.m|p\.m|o'clock))|(?:month|quarter|year)[- ]end|"
+    r"(?:by|over|before|after) the weekend|this weekend|(?:by|before) (?:the|our|your) next \w+|(?:by|early in) the new year|"
+    r"(?:first|second|last) (?:day|week) of)\b", re.I)
+ORDINALS = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6}
+CONSEQUENCES = re.compile(
+    r"\b(?:(?:find|use|hire|go to|look for|switch to) (?:another|a different|a new) \w+|replac(?:e|ing) (?:you|your)|"
+    r"(?:remove|removed|removing|take|taken) (?:you )?(?:from|off) the (?:project|job)|"
+    r"(?:call|calling|contact|contacting|speak to|speaking to|write to|writing to) your (?:director|manager|boss|supervisor|head office)|"
+    r"cost(?:s|ing)? us|(?:hundreds|thousands|millions) of dollars)\b", re.I)
 THREATS = re.compile(r"\b(?:penalt\w+|legal action|lawsuit|breach|terminat\w+|withhold\w*|damages|"
                      r"liquidated|back ?charge\w*|final (?:notice|warning))\b", re.I)
 TOO_FIRM = re.compile(r"\b(?:unacceptable|immediately|failure to|demand|escalat\w+|disappoint\w+|must)\b", re.I)
 ASKS_DATE = re.compile(r"\b(?:when (?:you|we|i|it|this|these|they|can|will)|"
                        r"(?:delivery|expected|firm|confirmed|completion|revised|submission|specific|new|a|the) date)\b", re.I)
-OUR_FAULT = re.compile(r"\b(?:we (?:have |had |'ve |also )?(?:missed|promised|slipped|delayed|failed|owe)|(?:our|my) (?:delay|mistake|error|fault)|"
+OUR_FAULT = re.compile(r"\b(?:we(?: have| had|'ve| also)? (?:missed|promised|slipped|delayed|failed|owe)|(?:our|my) (?:delay|mistake|error|fault)|"
                        r"(?:we|as|previously) (?:had |have |previously )?(?:discussed|agreed)|our (?:call|meeting|discussion|agreement|conversation))\b", re.I)
 COPYING = re.compile(r"\b(?:cc|cc['’]?d|cc['’]?ing|copied|copying|in copy|looped in|looping in)\b", re.I)
 
@@ -125,7 +140,7 @@ def check_email(subject: str, body: str, plan: dict, everyone: set[str], other_t
     for found in find_dates(text):
         if not any(_same(found, d) for d in known) and not any(found[:2] == n[:2] for n in noted):
             problems.append(f"“{found[3]}” isn't a date in the register for these items.")
-    for m in VAGUE_DEADLINE.finditer(text):
+    for m in [*VAGUE_DEADLINE.finditer(low), *LOOSE_DEADLINE.finditer(low)]:
         problems.append(f"“{m.group(0)}” sets a deadline that isn't in the register.")
 
     # numbers must match
@@ -134,7 +149,22 @@ def check_email(subject: str, body: str, plan: dict, everyone: set[str], other_t
         number = int(m.group(1)) if m.group(1).isdigit() else WORDS[m.group(1)]
         if number not in overdue:
             problems.append(f"“{m.group(0)}” doesn't match how late these items are.")
+    for m in re.finditer(r"\b(\d+|" + "|".join(WORDS) + r"|a) (weeks?|months?) (?:late|overdue|behind|past)\b", low):
+        number = {"a": 1}.get(m.group(1)) or (int(m.group(1)) if m.group(1).isdigit() else WORDS[m.group(1)])
+        size = 7 if m.group(2).startswith("week") else 30
+        if not any(abs(days - number * size) < size / 2 for days in overdue):
+            problems.append(f"“{m.group(0)}” doesn't match how late these items are.")
     sent = {i["reminders"] for i in items}
+    for m in re.finditer(r"\b(" + "|".join(ORDINALS) + r") (?:reminder|follow-up|notice|request|email|message)\b", low):
+        if ORDINALS[m.group(1)] - 1 not in sent:
+            problems.append(f"“{m.group(0)}” doesn't match the reminders already sent.")
+    for m in re.finditer(r"\b(?:i|we)(?:'ve| have)?(?: already| now)? (?:written|emailed|asked|chased|contacted|reminded|followed up|reached out|checked in)\b"
+                         r"[^.!?]{0,60}?(more than )?\b(once|twice|(\d+|" + "|".join(WORDS) + r") times)\b", low):
+        word = m.group(3) or {"once": "one", "twice": "two"}[m.group(2)]
+        number = int(word) if word.isdigit() else WORDS[word]
+        right = max(sent) > number if m.group(1) else max(sent) >= 2 if number < 0 else number in sent
+        if not right:
+            problems.append(f"“{m.group(0)}” doesn't match the reminders already sent.")
     for m in re.finditer(r"\b(\d+|" + "|".join(WORDS) + r") (?:\w+ )?(?:reminders|follow-ups|notices)\b", low):
         number = int(m.group(1)) if m.group(1).isdigit() else WORDS[m.group(1)]
         if number not in sent:
@@ -160,7 +190,8 @@ def check_email(subject: str, body: str, plan: dict, everyone: set[str], other_t
     # nothing that needs a source we don't have
     problems += [f"“{m.group(0)}” isn't in the register. The delay is on their side, and no call or agreement is on file."
                  for m in OUR_FAULT.finditer(flat(body))]
-    problems += [f"“{m.group(0)}” is a threat or legal claim." for m in THREATS.finditer(text)]
+    problems += [f"“{m.group(0)}” is a threat or legal claim." for m in THREATS.finditer(low)]
+    problems += [f"“{m.group(0)}” is a cost or consequence that isn't in the register." for m in CONSEQUENCES.finditer(low)]
     if re.search(r"\[[^\]]*\]|\{[^}]*\}|<[^>]*>|\bTBD\b|XX+", text):
         problems.append("It has an unfilled placeholder.")
     if re.search(r"https?://|www\.|[$€£]\s?\d|\S+@\S+|\b\d{3}[-.]\d{3}[-.]\d{4}\b", text):

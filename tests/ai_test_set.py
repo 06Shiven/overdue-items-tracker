@@ -115,7 +115,9 @@ def test_emails():
            f"| Emails where every AI service was busy, so the labelled template was used | {busy} of {len(emails)} |",
            f"| Good emails the second AI questioned | {len({p['to_name'] for p, _ in questioned})} of {len(reviewed)} reviewed |",
            f"| Invented claims the second AI caught | {sum(p[3] for p in planted)} of {len(planted)} |", "",
-           "Final emails written by: " + ", ".join(f"{m} ({n})" for m, n in Counter(d["model"] for _, d, _ in emails).items()) + ".", "",
+           "Final emails written by: " + ", ".join(f"{m} ({n})" for m, n in Counter(d["model"] for _, d, _ in emails).items()) + ".",
+           "Good emails reviewed by: " + ", ".join(f"{m} ({n})" for m, n in Counter(r["model"] for _, r in reviewed).items()) + ". "
+           "Invented claims reviewed by: " + ", ".join(f"{m} ({n})" for m, n in Counter(p[2]["model"] for p in planted if p[2]["ran"]).items()) + ".", "",
            "**AI drafts the checks rejected**", ""]
     out += [f"- {p['to_name']}, {h['model']}: " + " ".join(h["problems"]) for p, h in rejected] or ["None in this run."]
     out += ["", "**What the second AI questioned in good emails**", ""]

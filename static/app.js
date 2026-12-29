@@ -241,6 +241,8 @@ async function draftOne(plan, quiet) {
 async function draftAll() {
   const queue = data.plans.filter(p => !draftOf(p) && !data.skipped.includes(keyOf(p)));
   if (!queue.length) return toast("Every email already has a draft.");
+  const friendly = queue.findIndex(p => p.stage === "Reminder 1");
+  if (friendly > 1) queue.splice(1, 0, ...queue.splice(friendly, 1));   // one friendly and one urgent email first, so Compare two is ready early
   const mine = progress = { done: 0, total: queue.length };    // loading another file or starting over stops this run
   const worker = async () => { while (queue.length && progress === mine) { await draftOne(queue.shift(), true); mine.done++; render(); } };
   await Promise.all([worker(), worker()]);

@@ -197,6 +197,12 @@ def _writer_prompt(plan: dict) -> str:
     if len({i["stage"] for i in plan["items"]}) > 1:
         extra.append("The items are at different stages. Lead with the most urgent. Don't claim that items with "
                      "0 reminders_already_sent were chased before.")
+        chased = [f"“{i['title']}”" for i in plan["items"] if i["reminders"]]
+        never = [f"“{i['title']}”" for i in plan["items"] if not i["reminders"]]
+        if chased and never:
+            extra.append(f"Earlier reminders were only about {' and '.join(chased)}. None were sent about {' or '.join(never)}. "
+                         "If you mention earlier reminders, name the item they were about in that same sentence, and never say they were "
+                         "about “these items” or “our pending items”.")
     for i in plan["items"]:
         if i["notes"]:
             extra.append(f"Our note about “{i['title']}” says: “{i['notes'][:200]}”. It describes what {plan['to_name'].split()[0]} "
@@ -224,7 +230,10 @@ def template_email(plan: dict) -> dict:
                 "Please reply with a delivery date for each item.")
     else:
         copied = f"\n\n{plan['cc']['name']} is copied on this email." if plan["cc"] else ""
-        text = (f"Our earlier reminders haven't resolved this, and we're still waiting for:\n\n{listing}\n\n"
+        chased = sum(i["reminders"] > 0 for i in plan["items"])    # these come first in the list
+        what = ("resolved this, and" if chased == len(plan["items"]) else
+                f"brought in the first {'item' if chased == 1 else f'{chased} items'} below. In all,")
+        text = (f"Our earlier reminders haven't {what} we're still waiting for:\n\n{listing}\n\n"
                 f"Please reply with a firm delivery date for each item.{copied}")
     subject = {"Reminder 1": "Quick reminder", "Reminder 2": "Second reminder: delivery date needed",
                "Escalate": "Overdue: delivery date needed"}[plan["stage"]]
@@ -233,7 +242,8 @@ def template_email(plan: dict) -> dict:
 
 
 def tidy(text: str, plan: dict) -> str:
-    """Fixes capitals only, in project names and item titles."""
+    """Fixes capitals in project names and item titles, and small words typed twice, such as "due due"."""
+    text = re.sub(r"\b(due|the|to|for|of|and|a|is|on|our|your)(?: \1\b)+", r"\1", text, flags=re.I)
     for name in {i[k] for i in plan["items"] for k in ("project", "title")}:
         text = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", lambda _, name=name: name, text, flags=re.I)
     return text.strip()

@@ -58,6 +58,20 @@ class EmailChecks(unittest.TestCase):
         body = "\n".join(line for line in mail["body"].splitlines() if not line.startswith("- Drawing 1 "))
         self.assertTrue(any("leaves out" in p for p in check_email(mail["subject"], body, plan, PEOPLE, TITLES)))
 
+    def test_reminders_cannot_be_claimed_for_an_item_never_chased(self):
+        # Both false openings were written by the live AI, and both got past the checks at the time.
+        for name, item, false in (("Omar Haddad", "Traffic impact study, final", "I have not heard back after sending two reminders regarding our pending items."),
+                                  ("Colette Baird", "Consolidated 2nd submission comments", "I am following up on my earlier reminder regarding a couple of pending items.")):
+            for opening, fine in ((false, False), (f"I am following up on my earlier reminder about the {item}.", True)):
+                with self.subTest(opening):
+                    lines = ai.template_email(PLANS[name])["body"].split("\n")
+                    lines[2] = opening
+                    found = check_email("Update needed", "\n".join(lines), PLANS[name], PEOPLE, TITLES)
+                    self.assertEqual(found == [], fine, found)
+
+    def test_small_words_typed_twice_are_fixed(self):
+        self.assertEqual(ai.tidy("Offer, due due December 19. I had had it.", {"items": []}), "Offer, due December 19. I had had it.")
+
     def test_results_tab_shows_the_same_answers(self):
         rows = run(BOOK, PEOPLE, TITLES)
         self.assertEqual(len(rows), len(PLANTED) + len(LOOSE) + len(FINE))

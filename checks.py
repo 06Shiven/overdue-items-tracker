@@ -45,6 +45,9 @@ ASKS_DATE = re.compile(r"\b(?:when (?:you|we|i|it|this|these|they|can|will)|"
                        r"(?:delivery|expected|firm|confirmed|completion|revised|submission|specific|new|a|the) date)\b", re.I)
 OUR_FAULT = re.compile(r"\b(?:we(?: have| had|'ve| also)? (?:missed|promised|slipped|delayed|failed|owe)|(?:our|my) (?:delay|mistake|error|fault)|"
                        r"(?:we|as|previously) (?:had |have |previously )?(?:discussed|agreed)|our (?:call|meeting|discussion|agreement|conversation))\b", re.I)
+CHASED = re.compile(r"\b(?:reminders?|reminded|chased|(?:earlier|previous|last) (?:notes?|messages?|emails?|requests?)|"
+                    r"follow(?:ed|ing) up|checked in|(?:written|emailed|asked|contacted) )\b", re.I)
+SEVERAL = re.compile(r"\b(?:items|these|them|both|all|deliverables|documents|requests|submissions|couple)\b", re.I)
 COPYING = re.compile(r"\b(?:cc|cc['’]?d|cc['’]?ing|copied|copying|in copy|looped in|looping in)\b", re.I)
 
 
@@ -192,6 +195,15 @@ def check_email(subject: str, body: str, plan: dict, everyone: set[str], other_t
         number = int(m.group(1)) if m.group(1).isdigit() else WORDS[m.group(1)]
         if number not in sent:
             problems.append(f"“{m.group(0)}” doesn't match the reminders already sent.")
+
+    never = [i for i in items if not i["reminders"]]
+    if never and len(never) < len(items):
+        chased = [flat(i["title"]) for i in items if i["reminders"]]
+        for sentence in re.split(r"[.!?:]\s|\n+", "\n".join(lines)):
+            named = any(holds_phrase(t, sentence) for t in chased) or re.search(r"\bfirst (?:\w+ )?items?\b", sentence)
+            if CHASED.search(without(given, sentence)) and SEVERAL.search(without(given, sentence)) and not named:
+                problems.append(f"“{sentence.strip()}” reads as if every item was chased before, but “{never[0]['title']}” never was. "
+                                "Name the item that was.")
 
     # right tone and content for the stage
     if stage == "Reminder 1":

@@ -6,6 +6,7 @@ import io
 import json
 import logging
 import os
+import secrets
 import socket
 import sys
 import threading
@@ -33,6 +34,7 @@ lock = threading.RLock()
 class State:
     book: rules.Book | None = None
     filename = ""
+    work = ""                      # changes with every file, so the page knows if unsaved typing still belongs
     drafts: dict[str, dict] = {}   # keyed by the recipient's address
     log: list[dict] = []
     skipped: set[str] = set()      # people the manager chose not to chase this time
@@ -82,7 +84,7 @@ def sent() -> dict:
     data = request.get_json(force=True, silent=True)
     if not isinstance(data, dict):
         raise Problem("That request couldn't be read.")
-    return data
+    return {k: rules.UNSAFE.sub("", v) if isinstance(v, str) else v for k, v in data.items()}
 
 
 def book() -> rules.Book:
@@ -117,7 +119,7 @@ def pack() -> str:
     """Everything that can change, as text. Used for autosave and for undo."""
     b = state.book
     return json.dumps({
-        "filename": state.filename, "warnings": b.warnings, "items": [asdict(i) for i in b.items],
+        "filename": state.filename, "work": state.work, "warnings": b.warnings, "items": [asdict(i) for i in b.items],
         "contacts": [asdict(c) for c in b.contacts.values()], "settings": asdict(b.settings),
         "drafts": state.drafts, "log": state.log, "skipped": sorted(state.skipped)}, default=lambda d: d.isoformat())
 
@@ -130,6 +132,7 @@ def unpack(text: str, raw: bytes) -> None:
     restored = rules.Book(items, contacts, settings_then, raw, old["warnings"])
     filename, drafts, log, skipped = old["filename"], dict(old["drafts"]), list(old["log"]), set(old["skipped"])
     state.book, state.filename, state.drafts, state.log, state.skipped = restored, filename, drafts, log, skipped
+    state.work = old.get("work", "")
 
 
 def save() -> None:
@@ -182,7 +185,7 @@ def snapshot():
         del state.drafts[key]      # the facts changed, so the draft is out of date
     if request.method == "POST":
         save()
-    return jsonify(loaded=True, filename=state.filename, drafts=state.drafts, log=state.log, skipped=sorted(state.skipped),
+    return jsonify(loaded=True, work=state.work, filename=state.filename, drafts=state.drafts, log=state.log, skipped=sorted(state.skipped),
                    ai_off=bool(ai.switched_off), ai_key=ai.has_key(), can_undo=undo_label(), autosaved=app.config["AUTOSAVE"] is not None and not state.save_failed, **data)
 
 
@@ -218,7 +221,9 @@ def load():
             raise Problem("No file was chosen.")
         name, raw = upload.filename or "register.xlsx", upload.read()
     new = rules.load(raw)
+    rules.describe(new)            # work everything out before the open file is replaced
     with lock:
+        state.work = secrets.token_hex(4)
         state.book, state.filename, state.drafts, state.log, state.skipped = new, name, {}, [], set()
         state.undo = []
         state.version += 1
@@ -253,9 +258,8 @@ def results():
 @undoable
 def settings():
     data = sent()
-    limits = {"gap_days": (0, 90), "escalate_after": (1, 10), "heads_up_days": (0, 60)}
     values = {}
-    for name, (low, high) in limits.items():
+    for name, (low, high) in rules.LIMITS.items():
         if name in data:
             try:
                 values[name] = int(str(data[name]))
@@ -309,6 +313,8 @@ def edit_draft():
         if current is None:
             raise Problem("There's no draft to edit yet.", 409)
         subject, body = str(data.get("subject", "")).strip(), str(data.get("body", "")).strip()
+        if len(subject) > 300 or len(body) > 20000:
+            raise Problem("That email is too long. Keep the subject under 300 characters and the message under 20,000.")
         if (subject, body) != (current["subject"], current["body"]):
             people, titles = names_and_titles(book())
             current.update(subject=subject, body=body, edited=True,
@@ -423,7 +429,7 @@ def fix():
                 due = date.fromisoformat(str(data["due"]))
             except ValueError:
                 raise Problem("Enter the due date as a full date.") from None
-            if not 2000 <= due.year <= 2100:
+            if due.year not in rules.YEARS:
                 raise Problem("Check the year in that due date.")
             if due == item.due:
                 item.due_confirmed = True
@@ -435,7 +441,7 @@ def fix():
                 item.problems = [p for p in item.problems if not p.startswith("Date due")]
         if data.get("email"):
             email = str(data["email"]).strip()
-            if not rules.EMAIL_RE.match(email):
+            if not rules.EMAIL_RE.match(email) or len(email) > 254:
                 raise Problem("That isn't a full email address.")
             for other in book().items:
                 if other.owed_by == item.owed_by:
@@ -455,8 +461,10 @@ def fix():
 def escalation():
     data = sent()
     person, name, email = (str(data.get(k, "")).strip() for k in ("person", "name", "email"))
-    if not name or not rules.EMAIL_RE.match(email):
+    if not name or not rules.EMAIL_RE.match(email) or len(email) > 254:
         raise Problem("Enter a name and a full email address.")
+    if len(name) > 100:
+        raise Problem("That name is too long. Use 100 characters or fewer.")
     with lock:
         contact = book().contacts.get(person)
         if contact is None:

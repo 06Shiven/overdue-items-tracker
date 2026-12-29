@@ -3,7 +3,7 @@ import io
 import sys
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -99,6 +99,28 @@ class BadInput(unittest.TestCase):
         for item_id in ("OI-003", "OI-004", "OI-005"):
             self.assertTrue(rules.holds(book.item(item_id), book), item_id)
             self.assertNotIn(item_id, [i["id"] for p in rules.plan_emails(book) for i in p["items"]])
+
+    def test_impossible_dates_and_settings_are_flagged_not_fatal(self):
+        def edit(wb):
+            wb["Register"]["K2"] = datetime(9999, 12, 31)
+            wb["Register"]["O3"] = datetime(9999, 12, 31)
+            wb["Register"]["C4"] = "x" * 5000
+            for row in wb["Settings"].iter_rows():
+                if row[0].value == "Heads-up window (days)":
+                    row[1].value = 10 ** 9
+            wb["Contacts"].append(["Avery Stone", "Other", "External", "someone.else@x.example", None, None])
+        book = rules.load(changed(edit))
+        rules.describe(book)
+        for item_id in ("OI-001", "OI-002", "OI-003"):
+            self.assertTrue(rules.holds(book.item(item_id), book), item_id)
+        self.assertEqual(book.settings.heads_up_days, 3)
+        self.assertEqual(len(book.warnings), 2)
+        self.assertEqual(book.contacts["Avery Stone"].email, "avery.stone@corvane.example")
+
+    def test_saving_leaves_untouched_cells_alone(self):
+        book = rules.load(changed(lambda wb: wb["Register"].__setitem__("K11", "=DATE(2026,12,1)")))
+        saved = openpyxl.load_workbook(io.BytesIO(rules.export(book, [])))
+        self.assertEqual(saved["Register"]["K11"].value, "=DATE(2026,12,1)")
 
     def test_duplicate_id_is_flagged(self):
         book = rules.load(changed(lambda wb: wb["Register"].__setitem__("A4", "OI-001")))
@@ -218,6 +240,16 @@ class Server(unittest.TestCase):
         found = {"ran": True, "model": "test", "unsupported": []}
         with patch.object(ai, "review_email", lambda *_: found):
             self.assertEqual(self.post("/api/draft/review", {"email": mail}).get_json()["drafts"][mail]["review"], found)
+
+    def test_hidden_characters_cannot_break_saving(self):
+        self.post("/api/reply/apply", {"id": "OI-002", "kind": "other", "quote": "bell \x07 and half an emoji \ud83d"})
+        self.assertEqual(self.web.get("/api/export").status_code, 200)
+
+    def test_a_file_that_fails_leaves_the_open_one_alone(self):
+        before = self.web.get("/api/state").get_json()
+        with patch.object(rules, "describe", side_effect=rules.BadFile("no")):
+            self.assertEqual(self.post("/api/load?sample=1", {}).status_code, 400)
+        self.assertEqual(self.web.get("/api/state").get_json(), before)
 
     def test_changed_rules_are_kept_in_the_saved_file(self):
         self.post("/api/settings", {"gap_days": 10, "escalate_after": 3, "heads_up_days": 5})

@@ -20,6 +20,10 @@ FRIENDLY, FIRM, ESCALATE = "Reminder 1", "Reminder 2", "Escalate"
 WAIT, NEEDS_FIX = "Wait", "Needs a person"
 RANK = {FRIENDLY: 1, FIRM: 2, ESCALATE: 3}
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+UNSAFE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")    # invisible characters that Excel refuses to save
+YEARS = range(2000, 2101)
+LIMITS = {"gap_days": (0, 90), "escalate_after": (1, 10), "heads_up_days": (0, 60)}
+MAX_TITLE = 300
 
 
 class BadFile(ValueError):
@@ -84,7 +88,7 @@ class Book:
 # ---------- reading the file ----------
 
 def _text(value) -> str:
-    return "" if value is None else re.sub(r"\s+", " ", str(value)).strip()
+    return "" if value is None else re.sub(r"\s+", " ", UNSAFE.sub("", str(value))).strip()
 
 
 def _date(value, label: str, problems: list[str]) -> date | None:
@@ -146,21 +150,28 @@ def load(raw: bytes) -> Book:
         raise BadFile("The Settings tab has no usable Today date, so nothing can be called overdue.")
     warnings: list[str] = []
 
-    def setting(name: str, default: int) -> int:
+    def setting(name: str, field_name: str, default: int) -> int:
         bad: list[str] = []
         number = _count(values.get(name), name, bad)
+        low, high = LIMITS[field_name]
+        if not bad and values.get(name) is not None and not low <= number <= high:
+            warnings.append(f"Settings: “{name}” is {number}, but it must be between {low} and {high}, so {default} is used.")
+            return default
         if bad or values.get(name) is None:
             warnings.append(f"Settings: “{name}” is missing or unreadable, so {default} is used.")
             return default
         return number
 
-    settings = Settings(today, setting("Days between reminders", 7),
-                        setting("Reminders before escalation", 2), setting("Heads-up window (days)", 3))
+    settings = Settings(today, setting("Days between reminders", "gap_days", 7),
+                        setting("Reminders before escalation", "escalate_after", 2),
+                        setting("Heads-up window (days)", "heads_up_days", 3))
 
     contacts: dict[str, Contact] = {}
     for _, r in _table(wb["Contacts"], CONTACT_COLUMNS):
         contact = Contact(*(_text(r[c]) for c in CONTACT_COLUMNS))
-        contacts[contact.name] = contact
+        if contact.name in contacts and contact != contacts[contact.name]:
+            warnings.append(f"Contacts lists {contact.name} more than once with different details. The first one is used.")
+        contacts.setdefault(contact.name, contact)
 
     items: list[Item] = []
     seen: set[str] = set()
@@ -215,11 +226,15 @@ def holds(item: Item, book: Book) -> list[dict]:
         found.append({"kind": "owner", "text": "Nobody is listed as owing this item."})
     if not item.title:
         found.append({"kind": "blank", "text": "The item has no name, so an email couldn't say what's missing."})
+    if len(item.title) > MAX_TITLE:
+        found.append({"kind": "blank", "text": f"The item's name is {len(item.title):,} characters long. Shorten it to {MAX_TITLE} or fewer."})
     if not item.requested_by:
         found.append({"kind": "blank", "text": "Nobody is listed as requesting this, so there's no one to send from."})
     if item.due is None:
         if not any("Date due" in p for p in item.problems):
             found.append({"kind": "due", "text": "No due date, so it can't be called overdue. Please add one."})
+    elif item.due.year not in YEARS:
+        found.append({"kind": "due", "text": f"Due {item.due}. The year looks wrong, so please check it."})
     elif item.requested and item.due < item.requested and not item.due_confirmed:
         found.append({"kind": "due", "text": f"Due {item.due} but only requested {item.requested}. "
                                               "The due date looks wrong, so it's held out of the emails."})
@@ -257,7 +272,7 @@ def stage(item: Item, book: Book) -> str | None:
 
 
 def next_reminder(item: Item, s: Settings) -> date | None:
-    return item.last_reminder + timedelta(days=s.gap_days) if item.last_reminder else None
+    return item.last_reminder + timedelta(days=s.gap_days) if item.last_reminder and item.last_reminder.year in YEARS else None
 
 
 def plan_emails(book: Book) -> list[dict]:
@@ -336,13 +351,14 @@ def export(book: Book, log: list[dict]) -> bytes:
     """A copy of the original workbook with today's changes, plus a tab listing them."""
     wb = openpyxl.load_workbook(io.BytesIO(book.raw))
     sheet = wb["Register"]
-    header = {_text(c.value): c.column for c in sheet[1]}
-    for i in book.items:
-        updates = {"Status": i.status, "Date received": i.received, "Reminders sent": i.reminders,
-                   "Last reminder": i.last_reminder, "Notes": i.notes, "Date due": i.due, "Email": i.email}
-        for name, value in updates.items():
-            if i.problems and value in (None, "", 0):
-                continue  # keep the original text of a cell that couldn't be read
+    header, before = {_text(c.value): c.column for c in sheet[1]}, load(book.raw)
+    fields = {"Status": "status", "Date received": "received", "Reminders sent": "reminders", "Last reminder": "last_reminder",
+              "Notes": "notes", "Date due": "due", "Email": "email"}
+    for i, was in zip(book.items, before.items):
+        for name, attribute in fields.items():
+            value = getattr(i, attribute)
+            if value == getattr(was, attribute):
+                continue  # only touch cells that changed, so formulas and unreadable text stay as they were
             cell = sheet.cell(i.row, header[name])
             cell.value = value if value != "" else None
             if isinstance(value, date):
@@ -351,10 +367,11 @@ def export(book: Book, log: list[dict]) -> bytes:
     header = {_text(c.value): c.column for c in sheet[1]}
     for row in range(2, sheet.max_row + 1):
         contact = book.contacts.get(_text(sheet.cell(row, header["Name"]).value))
-        if contact:
-            for name, value in (("Email", contact.email), ("Escalation contact", contact.escalation_name),
-                                ("Escalation email", contact.escalation_email)):
-                sheet.cell(row, header[name]).value = value or None
+        was = before.contacts.get(contact.name) if contact else None
+        if was:
+            for name, attribute in (("Email", "email"), ("Escalation contact", "escalation_name"), ("Escalation email", "escalation_email")):
+                if getattr(contact, attribute) != getattr(was, attribute):
+                    sheet.cell(row, header[name]).value = getattr(contact, attribute) or None
     sheet = wb["Settings"]
     for name, value in (("Days between reminders", book.settings.gap_days), ("Reminders before escalation", book.settings.escalate_after),
                         ("Heads-up window (days)", book.settings.heads_up_days)):

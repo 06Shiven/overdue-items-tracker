@@ -39,28 +39,55 @@ function toast(message, bad = false) {
   toastTimer = setTimeout(() => { box.className = ""; }, bad ? 6000 : 3000);
 }
 
+const SLOW = ["/api/draft", "/api/draft/review", "/api/reply"];   // these wait for AI
 async function call(path, body) {
-  const form = body instanceof FormData;
+  const form = body instanceof FormData, stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), SLOW.includes(path) ? 150000 : 20000);
   let response, answer;
   try {
-    response = await fetch(path, body === undefined ? {} : { method: "POST", body: form ? body : JSON.stringify(body),
+    response = await fetch(path, body === undefined ? { signal: stop.signal } : { method: "POST", signal: stop.signal, body: form ? body : JSON.stringify(body),
       headers: form ? { "X-Chaser": "1" } : { "X-Chaser": "1", "Content-Type": "application/json" } });
     answer = await response.json();
-  } catch { throw new Error("The tool's server isn't answering. Is it still running?"); }
+  } catch { throw new Error(stop.signal.aborted ? "That took too long, so the page stopped waiting. Try again." : "The tool's server isn't answering. Is it still running?"); }
+  finally { clearTimeout(timer); }
   if (!response.ok) throw new Error(answer.error || "Something went wrong.");
   return answer;
 }
+const running = new Set();
 async function act(path, body, done) {
+  const same = path + (body instanceof FormData ? "" : JSON.stringify(body));
+  if (running.has(same)) return false;   // a double click is one click
+  running.add(same);
   try { data = await call(path, body); if (done) toast(done); render(); return true; }
   catch (error) { toast(error.message, true); return false; }
+  finally { running.delete(same); }
 }
+// Unsaved typing survives a refresh. It's kept for this browser tab only.
+function remember() {
+  try { sessionStorage.setItem("chaser", JSON.stringify({ work: data.work, edits, person: reply.person, text: reply.text, groupBy, find })); } catch { /* storage is off */ }
+}
+function recall() {
+  let old = null;
+  try { old = JSON.parse(sessionStorage.getItem("chaser")); } catch { /* nothing usable */ }
+  if (!old || !data.loaded || old.work !== data.work) return;
+  for (const [key, text] of Object.entries(old.edits)) if (data.drafts[key]) edits[key] = text;
+  reply.person = old.person; reply.text = old.text; groupBy = old.groupBy; find = old.find;
+}
+const TABS = ["overdue", "emails", "fix", "reply", "log", "results"];
 async function loadFile(file) {
+  const work = data.loaded ? data.log.length + Object.keys(edits).length : 0;
+  if (work && !confirm("Load a new file? This clears the open list, drafts and log. Save the updated Excel first if you need it.")) return;
   const form = new FormData();
   if (file) form.append("file", file);
-  tab = "overdue"; chosen = compare = null; reply = { person: "", text: "", result: null, busy: false };
+  if (!await act(file ? "/api/load" : "/api/load?sample=1", form)) return;   // a bad file changes nothing
+  clearPage();
+  render();
+  toast(`Loaded ${plural(data.counts.total, "item")}`);
+}
+function clearPage() {
+  tab = "overdue"; approved = chosen = compare = null; reply = { person: "", text: "", result: null, busy: false };
+  find = { text: "", step: "", sort: "late" };
   for (const key of Object.keys(edits)) delete edits[key];
-  approved = null; find = { text: "", step: "", sort: "late" };
-  if (await act(file ? "/api/load" : "/api/load?sample=1", form)) toast(`Loaded ${plural(data.counts.total, "item")}`);
 }
 
 const NO_KEY = "Add a free Gemini or Groq key to the .env file in the tool's folder. No restart is needed.";
@@ -75,7 +102,9 @@ function render() {
   const undo = document.getElementById("undo");
   undo.hidden = !data.can_undo; undo.title = data.can_undo ? `Undo: ${data.can_undo}` : "";
   if (!data.loaded) document.getElementById("fileline").textContent = "Finds what's overdue, drafts one reminder per person, and waits for your approval.";
-  if (!data.loaded) { main.replaceChildren(emptyView()); return; }
+  if (!data.loaded) { history.replaceState(null, "", location.pathname); main.replaceChildren(emptyView()); return; }
+  if (location.hash !== "#" + tab) history[location.hash ? "pushState" : "replaceState"](null, "", "#" + tab);   // so Back changes tabs
+  remember();
   document.getElementById("fileline").textContent = `${data.filename}. Today is treated as ${day(data.settings.today)}. ${data.autosaved ? "Changes are saved on this computer." : "Changes aren't being saved. Use Save updated Excel."}`;
   const c = data.counts;
   top.replaceChildren(...[[c.overdue, "overdue"], [data.plans.length, "people to remind now"], [c.waiting, "reminded recently, waiting"],
@@ -447,13 +476,17 @@ document.getElementById("undo").addEventListener("click", () => {
 });
 document.getElementById("reset").addEventListener("click", async () => {
   if (!confirm("Start over? This clears the open file, drafts and log from the tool. Your Excel file isn't touched.")) return;
-  approved = null; tab = "overdue"; compare = chosen = null; reply = { person: "", text: "", result: null, busy: false };
-  for (const key of Object.keys(edits)) delete edits[key];
-  act("/api/reset", {}, "Cleared");
+  if (await act("/api/reset", {}, "Cleared")) clearPage();
 });
 
 document.getElementById("file").addEventListener("change", e => { const file = e.target.files[0]; e.target.value = ""; if (file) loadFile(file); });
 document.addEventListener("dragover", e => { e.preventDefault(); main.querySelector(".empty")?.classList.add("over"); });
 document.addEventListener("dragleave", () => main.querySelector(".empty")?.classList.remove("over"));
 document.addEventListener("drop", e => { e.preventDefault(); if (e.dataTransfer.files[0]) loadFile(e.dataTransfer.files[0]); });
-act("/api/state");
+window.addEventListener("popstate", () => { const to = location.hash.slice(1); if (data.loaded && TABS.includes(to)) { tab = to; render(); } });
+window.addEventListener("pagehide", () => { if (data.loaded) remember(); });
+call("/api/state").then(answer => {
+  data = answer;
+  if (TABS.includes(location.hash.slice(1))) tab = location.hash.slice(1);
+  recall(); render();
+}).catch(error => { render(); toast(error.message, true); });

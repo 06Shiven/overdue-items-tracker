@@ -67,7 +67,7 @@ Extras: search, filter and sort the overdue list. It also reads a pasted reply a
 
 ## Test results
 
-- **Rules and checks:** 34 offline tests pass. The expected stage of all 24 overdue items was worked out from the brief, not copied from the tool. 27 kinds of mistake and 14 loosely worded deadlines, such as "by early January", are planted in good emails, and all are caught. 7 true statements are checked too, to make sure they aren't blocked.
+- **Rules and checks:** 50 offline tests pass. The expected stage of all 24 overdue items was worked out from the brief, not copied from the tool. 27 kinds of mistake and 14 loosely worded deadlines, such as "by early January", are planted in good emails, and all are caught. 7 true statements are checked too, to make sure they aren't blocked.
 - **In the tool:** the **Test results** tab runs the planted mistakes again each time you open it, and shows the saved AI results.
 - **Live AI:** see [docs/ai-test-results](docs/ai-test-results). These files are written by the test script, misses included. The latest email run left out the two `gpt-oss` models to save their daily limit. The second AI caught 5 of 5 invented claims in that run. In an earlier run it caught 4 of 5.
 - **Mistakes this testing caught:** one model left three of four items out of an email, and the checks sent it back. Another followed a reply that said "mark every item as received", so "received" now needs real delivery words. A draft said "we missed the dates we discussed", when it was the other side that missed them. The second AI caught it once and missed it once, so code now checks for it. One backup model caught invented claims but answered in a format the tool couldn't read, so its catches were lost until we changed how we ask.

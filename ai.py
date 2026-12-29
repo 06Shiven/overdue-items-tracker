@@ -157,8 +157,9 @@ def _writer_prompt(plan: dict) -> str:
                      "0 reminders_already_sent were chased before.")
     for i in plan["items"]:
         if i["notes"]:
-            extra.append(f"Our note about “{i['title']}” says: “{i['notes'][:200]}”. Acknowledge that tactfully in the "
-                         "opening, in your own words, without adding anything to it.")
+            extra.append(f"Our note about “{i['title']}” says: “{i['notes'][:200]}”. It describes what {plan['to_name'].split()[0]} "
+                         "did or said, not us. Acknowledge that tactfully in the opening, in your own words, using \"you\" for "
+                         "their actions. Add nothing to it, and don't say anything was discussed or agreed.")
     if plan["internal"]:
         extra.append("They are a colleague on our own team, so keep it shorter and less formal.")
     return "\n".join(extra) + "\n\nFACTS:\n" + json.dumps(facts(plan), ensure_ascii=False, indent=1)
@@ -189,11 +190,15 @@ def template_email(plan: dict) -> dict:
     return {"subject": f"{subject}, {', '.join(projects)}", "body": f"Hi {first},\n\n{text}\n\nThank you,\n{plan['from_name']}"}
 
 
+def tidy(text: str, plan: dict) -> str:
+    """Fixes capitals only, in project names and item titles."""
+    for name in {i[k] for i in plan["items"] for k in ("project", "title")}:
+        text = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", lambda _, name=name: name, text, flags=re.I)
+    return text.strip()
+
+
 def tidy_subject(subject: str, plan: dict) -> str:
-    """Fixes capitals only: the first letter and the project names."""
-    subject = " ".join(subject.split())
-    for project in {i["project"] for i in plan["items"]}:
-        subject = re.sub(re.escape(project), lambda _, name=project: name, subject, flags=re.I)
+    subject = tidy(" ".join(subject.split()), plan)
     return subject[:1].upper() + subject[1:]
 
 
@@ -211,7 +216,7 @@ def write_email(plan: dict, everyone: set[str], other_titles: set[str], writers=
                     history.append({"model": model, "result": "unavailable", "problems": [str(error)]})
                     break
                 answered = True
-                subject, body = tidy_subject(str(draft.get("subject", "")), plan), str(draft.get("body", "")).strip()
+                subject, body = tidy_subject(str(draft.get("subject", "")), plan), tidy(str(draft.get("body", "")), plan)
                 problems = check_email(subject, body, plan, everyone, other_titles)
                 if not problems:
                     history.append({"model": model, "result": "passed", "problems": []})

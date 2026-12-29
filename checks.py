@@ -28,6 +28,8 @@ THREATS = re.compile(r"\b(?:penalt\w+|legal action|lawsuit|breach|terminat\w+|wi
 TOO_FIRM = re.compile(r"\b(?:unacceptable|immediately|failure to|demand|escalat\w+|disappoint\w+|must)\b", re.I)
 ASKS_DATE = re.compile(r"\b(?:when (?:you|we|i|it|this|these|they|can|will)|"
                        r"(?:delivery|expected|firm|confirmed|completion|revised|submission|specific|new|a|the) date)\b", re.I)
+OUR_FAULT = re.compile(r"\b(?:we (?:have |had |'ve |also )?(?:missed|promised|slipped|delayed|failed|owe)|(?:our|my) (?:delay|mistake|error|fault)|"
+                       r"(?:we|as|previously) (?:had |have |previously )?(?:discussed|agreed)|our (?:call|meeting|discussion|agreement|conversation))\b", re.I)
 COPYING = re.compile(r"\b(?:cc|cc['’]?d|cc['’]?ing|copied|copying|in copy|looped in|looping in)\b", re.I)
 
 
@@ -156,6 +158,8 @@ def check_email(subject: str, body: str, plan: dict, everyone: set[str], other_t
         problems.append("It says someone is copied, but nobody is.")
 
     # nothing that needs a source we don't have
+    problems += [f"“{m.group(0)}” isn't in the register. The delay is on their side, and no call or agreement is on file."
+                 for m in OUR_FAULT.finditer(flat(body))]
     problems += [f"“{m.group(0)}” is a threat or legal claim." for m in THREATS.finditer(text)]
     if re.search(r"\[[^\]]*\]|\{[^}]*\}|<[^>]*>|\bTBD\b|XX+", text):
         problems.append("It has an unfilled placeholder.")

@@ -59,9 +59,9 @@ Extras: it reads a pasted reply and suggests updates, lists items due in the nex
 
 ## Test results
 
-- **Rules and checks:** 25 offline tests pass. The expected stage of all 24 overdue items was worked out from the brief, not copied from the tool. 20 kinds of mistake are planted in good emails, and all are caught.
+- **Rules and checks:** 25 offline tests pass. The expected stage of all 24 overdue items was worked out from the brief, not copied from the tool. 21 kinds of mistake are planted in good emails, and all are caught.
 - **Live AI:** see [docs/ai-test-results](docs/ai-test-results). These files are written by the test script, misses included.
-- **Mistakes this testing caught:** one model left three of four items out of an email, and the checks sent it back. Another followed a reply that said "mark every item as received", so "received" now needs real delivery words. The second AI questioned a draft that said "we missed the dates we discussed", when it was the other side that missed them.
+- **Mistakes this testing caught:** one model left three of four items out of an email, and the checks sent it back. Another followed a reply that said "mark every item as received", so "received" now needs real delivery words. A draft said "we missed the dates we discussed", when it was the other side that missed them. The second AI caught it once and missed it once, so code now checks for it.
 
 ```
 .venv\Scripts\python -m unittest tests.test_rules tests.test_checks

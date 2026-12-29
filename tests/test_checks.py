@@ -37,6 +37,7 @@ PLANTED = [
     ("no delivery date asked for", "Margot Leclerc", "Please reply with a delivery date for each item.", "Please look at this."),
     ("signed by the wrong person", "Bianca Rossi", "Thank you,\nReid Calloway", "Thank you,\nDana Kessler"),
     ("placeholder left in", "Bianca Rossi", "I hope you're well.", "I hope you're well. [add detail]"),
+    ("blames our side", "Avery Stone", "Our earlier reminders haven't", "We missed the dates we discussed. Our earlier reminders haven't"),
     ("invented phone number", "Bianca Rossi", "let me know", "call 613-555-0199 or let me know"),
 ]
 

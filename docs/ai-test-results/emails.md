@@ -5,22 +5,21 @@ Live run on 2026-12-29. Written by `tests/ai_test_set.py`, not edited by hand. R
 | Test | Result |
 |---|---|
 | Emails where an AI draft passed every fact check | 13 of 13 |
-| Passed on the AI's first draft | 13 of 13 |
-| AI drafts the checks rejected | 0 |
+| Passed on the AI's first draft | 12 of 13 |
+| AI drafts the checks rejected | 1 |
 | Emails where every AI service was busy, so the labelled template was used | 0 of 13 |
-| Good emails the second AI questioned | 1 of 12 reviewed |
+| Good emails the second AI questioned | 0 of 13 reviewed |
 | Invented claims the second AI caught | 5 of 5 |
 
-Final emails written by: gemini-3.5-flash-lite (13).
+Final emails written by: gemini-3.5-flash-lite (7), openai/gpt-oss-120b (4), qwen/qwen3.8-27b (2).
 
 **AI drafts the checks rejected**
 
-None in this run.
+- Tomas Lindqvist, openai/gpt-oss-120b: It doesn't say that Hannah Weiss is copied.
 
 **What the second AI questioned in good emails**
 
-- Avery Stone: “I note we missed the dates we discussed for the stormwater response” The facts do not indicate that dates were discussed
-- Avery Stone: “since I have already checked in twice on that item without success” The facts do not state that the sender has checked in twice or that it was without success
+Nothing.
 
 **Invented claims we planted**
 

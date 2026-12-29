@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Outstanding items chaser</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="wrap top">
+    <div>
+      <h1>Outstanding items chaser</h1>
+      <p id="fileline">Finds what's overdue, drafts one reminder per person, and waits for your approval.</p>
+    </div>
+    <div class="actions">
+      <label class="btn light" for="file">Load Excel file</label>
+      <input type="file" id="file" accept=".xlsx" class="hidden">
+      <a class="btn light" id="save" href="/api/export" hidden>Save updated Excel</a>
+    </div>
+  </div>
+  <div class="wrap counts" id="counts" hidden></div>
+</header>
+<nav class="wrap" id="tabs" hidden></nav>
+<main class="wrap" id="main" aria-live="polite"></main>
+<footer class="wrap">Prototype. It never sends email: approved messages are only logged. All sample people, companies and projects are made up.</footer>
+<div id="toast" role="status"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

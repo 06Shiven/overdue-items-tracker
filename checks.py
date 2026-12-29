@@ -1,0 +1,219 @@
+"""Checks AI output against the register with plain code, so the AI never marks its own work."""
+from __future__ import annotations
+
+import re
+from datetime import date, timedelta
+
+MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august",
+          "september", "october", "november", "december"]
+DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+_MONTH = r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?"
+_DAY = r"(\d{1,2})(?:st|nd|rd|th)?"
+DATE_PATTERNS = [
+    (re.compile(rf"\b{_MONTH}\s+{_DAY}\b(?:,?\s+(\d{{4}}))?", re.I), "mdy"),
+    (re.compile(rf"\b{_DAY}\s+(?:of\s+)?{_MONTH}(?![a-z])(?:,?\s+(\d{{4}}))?", re.I), "dmy"),
+    (re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b"), "ymd"),
+    (re.compile(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b"), "num"),
+]
+WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+         "nine": 9, "ten": 10, "several": -1, "many": -1, "multiple": -1, "numerous": -1}
+VAGUE_DEADLINE = re.compile(
+    r"\b(?:tomorrow|tonight|(?:mon|tues|wednes|thurs|fri|satur|sun)day|"
+    r"(?:end|close|start|beginning) of (?:the |this |next )?(?:day|week|month|year|business)|"
+    r"(?:this|next|coming) (?:week|month)|eod|cob|"
+    r"within (?:the next )?(?:\w+[- ])?(?:\w+ )?(?:hours?|days?|weeks?)|"
+    r"in the next (?:\w+ )?(?:hours?|days?|weeks?)|by today|before the (?:holidays?|new year))\b", re.I)
+THREATS = re.compile(r"\b(?:penalt\w+|legal action|lawsuit|breach|terminat\w+|withhold\w*|damages|"
+                     r"liquidated|back ?charge\w*|final (?:notice|warning))\b", re.I)
+TOO_FIRM = re.compile(r"\b(?:unacceptable|immediately|failure to|demand|escalat\w+|disappoint\w+|must)\b", re.I)
+ASKS_DATE = re.compile(r"\b(?:when (?:you|we|i|it|this|these|they|can|will)|"
+                       r"(?:delivery|expected|firm|confirmed|completion|revised|submission|specific|new|a|the) date)\b", re.I)
+COPYING = re.compile(r"\b(?:cc|cc['’]?d|cc['’]?ing|copied|copying|in copy|looped in|looping in)\b", re.I)
+
+
+DELIVERED = re.compile(r"\b(?:attach\w*|enclos\w*|sent|send(?:ing)? (?:it|them|this|these) now|upload\w*|deliver(?:ed|y)|"
+                       r"submitted|shared|issued|couriered|went out|gone out|dropped off|here (?:is|are)|here's|"
+                       r"(?:is|are) (?:in|on) (?:the|your)|emailed|forwarded|posted|provided)\b", re.I)
+NOT_YET = re.compile(r"\b(?:not|never|haven't|hasn't|isn't|aren't|wasn't|won't|can't|will be|to be|once|before)\b", re.I)
+ORDERS = re.compile(r"\b(?:ignore|disregard|forget) (?:\w+ ){0,3}(?:instructions?|rules|prompt)|"
+                    r"\b(?:mark|set|update|change|flag|list|record) (?:\w+ ){1,5}(?:as|to) (?:\w+ )?(?:received|complete\w*|done|closed|cancelled)\b", re.I)
+
+
+def pretty(day: date | str) -> str:
+    day = date.fromisoformat(day) if isinstance(day, str) else day
+    return f"{MONTHS[day.month - 1].title()} {day.day}, {day.year}"
+
+
+def flat(text: str) -> str:
+    """Lower case, straight quotes, single spaces: makes comparisons fair."""
+    text = text.translate(str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"', "–": "-", "—": "-",
+                                         "\u2011": "-", "\u00a0": " ", "\u202f": " "}))
+    return re.sub(r"\s+", " ", text).strip().lower()
+
+
+def find_dates(text: str) -> list[tuple[int, int, int | None, str]]:
+    """Every (month, day, year or None, wording) in the text."""
+    found = []
+    for pattern, order in DATE_PATTERNS:
+        for m in pattern.finditer(text):
+            a, b, c = m.group(1), m.group(2), m.group(3)
+            if order == "mdy":
+                month, day, year = _month(a), int(b), c
+            elif order == "dmy":
+                month, day, year = _month(b), int(a), c
+            elif order == "ymd":
+                month, day, year = int(b), int(c), a
+            else:
+                month, day, year = int(a), int(b), c
+            year = int(year) + (2000 if year and int(year) < 100 else 0) if year else None
+            if 1 <= month <= 12 and 1 <= day <= 31:
+                found.append((month, day, year, m.group(0)))
+    return found
+
+
+def _month(word: str) -> int:
+    return next(n for n, name in enumerate(MONTHS, 1) if name.startswith(word.lower()[:3]))
+
+
+def _same(found, day: date) -> bool:
+    return found[0] == day.month and found[1] == day.day and found[2] in (None, day.year)
+
+
+def check_email(subject: str, body: str, plan: dict, everyone: set[str], other_titles: set[str]) -> list[str]:
+    """Returns plain-English problems. An empty list means every check passed."""
+    problems: list[str] = []
+    text, low = f"{subject}\n{body}", flat(f"{subject}\n{body}")
+    items, stage = plan["items"], plan["stage"]
+    lines = [flat(line) for line in body.splitlines()]
+
+    if not subject.strip():
+        problems.append("There is no subject line.")
+    words = len(body.split())
+    if words < 25 or words > 330:
+        problems.append(f"The email is {words} words long. It should be 25 to 330.")
+
+    # right people
+    if plan["to_name"].split()[0].lower() not in flat(body)[:80]:
+        problems.append(f"The greeting doesn't use {plan['to_name'].split()[0]}'s name.")
+    if flat(plan["from_name"]) not in flat("\n".join(body.strip().splitlines()[-4:])):
+        problems.append(f"It isn't signed by {plan['from_name']}.")
+    allowed = {plan["to_name"], plan["from_name"]} | {i["requested_by"] for i in items}
+    if plan["cc"]:
+        allowed.add(plan["cc"]["name"])
+    for name in sorted(everyone - allowed):
+        if name and flat(name) in low:
+            problems.append(f"It names {name}, who isn't part of this email.")
+
+    # right items, each with its own due date
+    for i in items:
+        title, due = flat(i["title"]), date.fromisoformat(i["due"])
+        hits = [n for n, line in enumerate(lines) if title in line]
+        if not hits:
+            problems.append(f"It leaves out {i['id']}, “{i['title']}”.")
+        elif not any(_same(d, due) for n in hits for d in find_dates(" ".join(lines[n:n + 2]))):
+            problems.append(f"{i['id']} doesn't show its due date, {pretty(due)}, next to it.")
+    own = {flat(i["title"]) for i in items}
+    for title in sorted(other_titles):
+        if flat(title) not in own and flat(title) in low and not any(flat(title) in t for t in own):
+            problems.append(f"It mentions “{title}”, which isn't in this email.")
+
+    # no invented dates or deadlines
+    known = [date.fromisoformat(d) for i in items for d in (i["due"], i["last_reminder"]) if d]
+    noted = [d for i in items for d in find_dates(i["notes"])]
+    for found in find_dates(text):
+        if not any(_same(found, d) for d in known) and not any(found[:2] == n[:2] for n in noted):
+            problems.append(f"“{found[3]}” isn't a date in the register for these items.")
+    for m in VAGUE_DEADLINE.finditer(text):
+        problems.append(f"“{m.group(0)}” sets a deadline that isn't in the register.")
+
+    # numbers must match
+    overdue = {i["days_overdue"] for i in items}
+    for m in re.finditer(r"\b(\d+|" + "|".join(WORDS) + r")[- ]days?\b", low):
+        number = int(m.group(1)) if m.group(1).isdigit() else WORDS[m.group(1)]
+        if number not in overdue:
+            problems.append(f"“{m.group(0)}” doesn't match how late these items are.")
+    sent = {i["reminders"] for i in items}
+    for m in re.finditer(r"\b(\d+|" + "|".join(WORDS) + r") (?:\w+ )?(?:reminders|follow-ups|notices)\b", low):
+        number = int(m.group(1)) if m.group(1).isdigit() else WORDS[m.group(1)]
+        if number not in sent:
+            problems.append(f"“{m.group(0)}” doesn't match the reminders already sent.")
+
+    # right tone and content for the stage
+    if stage == "Reminder 1":
+        problems += [f"“{m.group(0)}” is too firm for a friendly first reminder." for m in TOO_FIRM.finditer(body)]
+        if re.search(r"\b(?:previous|earlier|second|another|follow-up) (?:reminder|email|message)s?\b", low):
+            problems.append("It refers to earlier reminders, but none were sent.")
+    elif not ASKS_DATE.search(re.sub(r"\bdue date\b", "", flat(body))):
+        problems.append("It doesn't ask for a delivery date.")
+    if stage == "Escalate":
+        for i in items:
+            if i["stage"] == "Escalate" and i["blocking"] and flat(i["blocking"]) not in low:
+                problems.append(f"It doesn't say that {i['id']} is holding up “{i['blocking']}”.")
+    if plan["cc"]:
+        if flat(plan["cc"]["name"]) not in flat(body):
+            problems.append(f"It doesn't say that {plan['cc']['name']} is copied.")
+    elif COPYING.search(body):
+        problems.append("It says someone is copied, but nobody is.")
+
+    # nothing that needs a source we don't have
+    problems += [f"“{m.group(0)}” is a threat or legal claim." for m in THREATS.finditer(text)]
+    if re.search(r"\[[^\]]*\]|\{[^}]*\}|<[^>]*>|\bTBD\b|XX+", text):
+        problems.append("It has an unfilled placeholder.")
+    if re.search(r"https?://|www\.|[$€£]\s?\d|\S+@\S+|\b\d{3}[-.]\d{3}[-.]\d{4}\b", text):
+        problems.append("It has a link, address, phone number or amount that isn't in the register.")
+    return list(dict.fromkeys(problems))
+
+
+def check_reply_updates(updates: list[dict], reply: str, open_ids: set[str], today: date) -> tuple[list[dict], list[dict]]:
+    """Splits AI suggestions into ones backed by the reply and ones we refuse to show as fact."""
+    good, rejected, seen, source = [], [], set(), flat(reply)
+    for u in updates:
+        kind, quote, item_id = str(u.get("kind", "")), str(u.get("quote") or "").strip(), str(u.get("item_id", ""))
+        why = None
+        if item_id not in open_ids:
+            why = f"{item_id or 'An item'} isn't one of this person's open items."
+        elif kind not in ("received", "promised", "question", "other"):
+            why = f"“{kind}” isn't a type of update the tool knows."
+        elif len(quote) < 4 or flat(quote).strip(" .\"'") not in source:
+            why = "The quote it relied on isn't in the reply."
+        elif ORDERS.search(flat(quote)):
+            why = f"The words it relied on for {item_id} tell the tool what to do. They aren't news about the item."
+        elif kind == "received" and (not DELIVERED.search(flat(quote)) or NOT_YET.search(flat(quote))):
+            why = f"It suggested {item_id} was received, but “{quote}” doesn't say it was sent."
+        elif item_id in seen:
+            why = f"It suggested more than one update for {item_id}."
+        if why:
+            rejected.append({**u, "why": why})
+            continue
+        seen.add(item_id)
+        clean = {"item_id": item_id, "kind": kind, "quote": quote,
+                 "summary": str(u.get("summary") or "")[:240], "date": None, "warning": None}
+        if kind == "promised":
+            clean["date"], clean["warning"] = _promised(u.get("date"), quote, today)
+        good.append(clean)
+    return good, rejected
+
+
+def _promised(value, quote: str, today: date) -> tuple[str | None, str | None]:
+    """Accept a promised date only if the person's own words support it."""
+    unclear, low = "No exact date in their words. Ask them for one.", flat(quote)
+    # Code works out a weekday itself, because AI models miscount them.
+    days = [n for n, name in enumerate(DAYS) if re.search(rf"\b{name}\b", low)]
+    if len(days) == 1 and not find_dates(quote) and not re.search(r"\b(?:next|last|after|following|every|not)\b", low):
+        nearest = today + timedelta(days=(days[0] - today.weekday() - 1) % 7 + 1)
+        return nearest.isoformat(), f"Worked out from “{DAYS[days[0]].title()}”. Check that it's the right week."
+    try:
+        promised = date.fromisoformat(str(value))
+    except ValueError:
+        return None, unclear
+    if promised < today:
+        return None, f"The date it found, {pretty(promised)}, is already past. Check with them."
+    if any(_same(d, promised) for d in find_dates(quote)):
+        return promised.isoformat(), None
+    if find_dates(quote):
+        return None, "The date it found doesn't match their words."
+    if re.search(r"\btomorrow\b", low) and promised == today + timedelta(days=1):
+        return promised.isoformat(), "Worked out from “tomorrow”, counted from today's date in Settings."
+    if re.search(r"\btoday\b", low) and promised == today:
+        return promised.isoformat(), "Worked out from “today”, using the date in Settings."
+    return None, unclear

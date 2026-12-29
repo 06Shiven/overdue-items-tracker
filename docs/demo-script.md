@@ -1,0 +1,36 @@
+# Demo script
+
+Target: about 2 minutes 30 seconds. Nothing after 3 minutes is scored.
+
+## Before recording
+
+1. Restart the tool (`Ctrl+C`, then `python app.py`) so it starts empty.
+2. Open `http://127.0.0.1:5000` in a clean browser window: no bookmarks, no other tabs, no profile picture.
+3. Record that window only, camera off. Don't show the terminal, a file picker or the desktop, because they can show your name.
+4. Turn off notifications.
+
+## Steps
+
+| Time | Do | Say |
+|---|---|---|
+| 0:00 | Show the empty page | "Project managers wait on dozens of people for drawings, reports and sign-offs. This tool finds what's late and drafts the reminders. A person approves every one." |
+| 0:10 | **Step 1.** Click **Load the sample** | "This is the Excel file we were given: 42 made-up items." |
+| 0:18 | **Step 2.** Scroll the Overdue list, then click **By project** | "24 are overdue, by person and by project. Plain code applies the rules from the Settings tab, not AI. Four were chased recently, so the tool waits." |
+| 0:40 | Open **Needs a person** | "It doesn't guess. One has no email address, one has no due date, and one was due before it was requested." |
+| 0:55 | Open **Emails**, click **Draft all with AI** | "AI writes one email per person. Code then checks every item, date, name and deadline, and a second AI looks for invented claims." |
+| 1:10 | **Step 3.** Click **Compare two** | "Here's a friendly first reminder next to a firm escalation." |
+| 1:25 | Click **Back to the list**, open **Avery Stone** | "Tricky case: four items at three different stages. One email, at the highest stage, copying the escalation contact." |
+| 1:35 | Add "by Friday" to the message, click **Check my edits** | "If anyone, AI or human, adds a deadline that isn't in the register, it's caught." |
+| 1:48 | Remove it, **Check my edits**, then **Approve** | **Step 4.** "Approved and logged. Nothing is really sent." |
+| 1:56 | Open **Overdue**, click **Mark received** on one item | "Received, and it leaves the list." |
+| 2:03 | Open **Read a reply**, choose **Avery Stone**, paste the reply below, click **Read with AI** | "Our best extra: paste a reply, and AI suggests the updates. Each one must quote the person's own words." |
+| 2:20 | Show the results in `docs/ai-test-results/` on the repo page, zoomed in with the account name out of view | Read out the numbers from the latest run, including the misses. |
+| 2:30 | End | "It doesn't send email or read inboxes, it forgets changes when it stops unless you save the Excel file, and its date checks only understand English." |
+
+Reply to paste:
+
+> Hi Dana, the stormwater response is attached. The grading plan needs one more review, you'll have it January 6.
+
+## If the AI services are busy
+
+The tool tries three models in turn. If all fail, it fills in a plain template and labels it "not AI". Don't present that as AI. Wait a minute and click **Write it again**.

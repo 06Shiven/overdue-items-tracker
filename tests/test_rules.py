@@ -1,0 +1,194 @@
+"""Rules, file handling and the web server. No AI and no internet needed."""
+import io
+import sys
+import unittest
+from datetime import date
+from pathlib import Path
+from unittest.mock import patch
+
+import openpyxl
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import ai  # noqa: E402
+import app as server  # noqa: E402
+import rules  # noqa: E402
+
+SAMPLE = (ROOT / "data" / "sample.xlsx").read_bytes()
+
+# Worked out by hand from the brief and the Settings tab, not copied from the tool's output.
+ESCALATE = {"OI-001", "OI-005", "OI-011", "OI-029"}
+FIRM = {"OI-002", "OI-007", "OI-015", "OI-021", "OI-024", "OI-033", "OI-039"}
+FRIENDLY = {"OI-003", "OI-004", "OI-009", "OI-012", "OI-025", "OI-031", "OI-035"}
+WAIT = {"OI-006", "OI-017", "OI-027", "OI-037"}
+HELD = {"OI-019", "OI-032"}
+
+
+def changed(edit) -> bytes:
+    wb = openpyxl.load_workbook(io.BytesIO(SAMPLE))
+    edit(wb)
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+class Rules(unittest.TestCase):
+    def setUp(self):
+        self.book = rules.load(SAMPLE)
+        self.stages = {i.id: rules.stage(i, self.book) for i in self.book.items}
+
+    def test_every_stage_matches_the_hand_worked_answer(self):
+        want = {**dict.fromkeys(ESCALATE, "Escalate"), **dict.fromkeys(FIRM, "Reminder 2"), **dict.fromkeys(FRIENDLY, "Reminder 1"),
+                **dict.fromkeys(WAIT, "Wait"), **dict.fromkeys(HELD, "Needs a person")}
+        self.assertEqual({k: v for k, v in self.stages.items() if v}, want)
+        self.assertEqual(len(want), 24)
+
+    def test_due_today_is_not_overdue(self):
+        item = self.book.item("OI-008")
+        self.assertEqual(item.due, self.book.settings.today)
+        self.assertFalse(rules.is_overdue(item, self.book.settings))
+
+    def test_exactly_seven_days_is_long_enough(self):
+        self.assertEqual((self.book.settings.today - self.book.item("OI-021").last_reminder).days, 7)
+        self.assertEqual(self.stages["OI-021"], "Reminder 2")
+
+    def test_one_email_per_person_at_the_highest_stage(self):
+        plans = {p["to_name"]: p for p in rules.plan_emails(self.book)}
+        self.assertEqual(len(plans), 13)
+        avery = plans["Avery Stone"]
+        self.assertEqual(avery["stage"], "Escalate")
+        self.assertEqual([i["id"] for i in avery["items"]], ["OI-001", "OI-002", "OI-003", "OI-004"])
+        self.assertEqual(avery["cc"]["name"], "Renee Okafor")
+        self.assertTrue(any("Reid Calloway" in f for f in avery["flags"]))
+        self.assertEqual([i["id"] for i in plans["Tomas Lindqvist"]["items"]], ["OI-005"])   # OI-006 is waiting
+
+    def test_nobody_to_escalate_to_is_flagged_not_guessed(self):
+        plans = {p["to_name"]: p for p in rules.plan_emails(self.book)}
+        for name in ("Omar Haddad", "Wesley Tan"):
+            self.assertIsNone(plans[name]["cc"])
+            self.assertIn("Nobody to escalate to", plans[name]["flags"][0])
+
+    def test_missing_details_are_flagged(self):
+        why = {i.id: [h["kind"] for h in rules.holds(i, self.book)] for i in self.book.items if rules.holds(i, self.book)}
+        self.assertEqual(why, {"OI-019": ["email"], "OI-020": ["due"], "OI-032": ["due"]})
+
+    def test_waiting_ten_days_instead_of_seven(self):
+        self.book.settings.gap_days = 10
+        waiting = {i.id for i in self.book.items if rules.stage(i, self.book) == "Wait"}
+        self.assertEqual(waiting, WAIT | {"OI-005", "OI-007", "OI-021", "OI-033"})
+
+
+class BadInput(unittest.TestCase):
+    def test_not_an_excel_file(self):
+        with self.assertRaisesRegex(rules.BadFile, "isn't an Excel"):
+            rules.load(b"hello")
+
+    def test_missing_tab_and_column_are_named(self):
+        with self.assertRaisesRegex(rules.BadFile, "no Contacts tab"):
+            rules.load(changed(lambda wb: wb.remove(wb["Contacts"])))
+        with self.assertRaisesRegex(rules.BadFile, "Date due"):
+            rules.load(changed(lambda wb: wb["Register"].__setitem__("K1", "Deadline")))
+
+    def test_unreadable_cells_are_held_not_guessed(self):
+        def edit(wb):
+            wb["Register"]["K4"] = "sometime soon"
+            wb["Register"]["N5"] = "a few"
+            wb["Register"]["L6"] = "Maybe"
+        book = rules.load(changed(edit))
+        for item_id in ("OI-003", "OI-004", "OI-005"):
+            self.assertTrue(rules.holds(book.item(item_id), book), item_id)
+            self.assertNotIn(item_id, [i["id"] for p in rules.plan_emails(book) for i in p["items"]])
+
+    def test_duplicate_id_is_flagged(self):
+        book = rules.load(changed(lambda wb: wb["Register"].__setitem__("A4", "OI-001")))
+        self.assertIsNotNone(book.item("OI-001 (row 4)"))
+        self.assertTrue(rules.holds(book.item("OI-001 (row 4)"), book))
+
+
+class Server(unittest.TestCase):
+    """The approval steps, with the AI switched off so the template is used."""
+
+    def setUp(self):
+        self.web = server.app.test_client()
+        ai.switched_off.update({"gemini", "groq"})
+        self.state = self.post("/api/load?sample=1", {}).get_json()
+
+    def tearDown(self):
+        ai.switched_off.clear()
+
+    def post(self, path, body):
+        return self.web.post(path, json=body, headers={"X-Chaser": "1"})
+
+    def test_fallback_draft_then_approve_then_wait(self):
+        email = "avery.stone@corvane.example"
+        draft = self.post("/api/draft", {"email": email}).get_json()["drafts"][email]
+        self.assertFalse(draft["ai"])
+        after = self.post("/api/approve", {"email": email, "subject": draft["subject"], "body": draft["body"]}).get_json()
+        item = next(i for i in after["items"] if i["id"] == "OI-001")
+        self.assertEqual((item["reminders"], item["last_reminder"], item["stage"]), (3, "2026-12-29", "Wait"))
+        self.assertIn("not sent", after["log"][-1]["detail"])
+        self.assertEqual(self.post("/api/approve", {"email": email}).status_code, 409)   # can't approve twice
+
+    def test_unchecked_or_failing_text_cannot_be_approved(self):
+        email = "bianca.rossi@eastmere-hydro.example"
+        draft = self.post("/api/draft", {"email": email}).get_json()["drafts"][email]
+        body = draft["body"].replace("December 19", "December 12")
+        self.assertEqual(self.post("/api/approve", {"email": email, "subject": draft["subject"], "body": body}).status_code, 409)
+        edited = self.post("/api/draft/edit", {"email": email, "subject": draft["subject"], "body": body}).get_json()["drafts"][email]
+        self.assertTrue(edited["problems"])
+        self.assertEqual(self.post("/api/approve", {"email": email, "subject": draft["subject"], "body": body}).status_code, 409)
+
+    def test_received_leaves_the_list_and_drops_the_old_draft(self):
+        email = "avery.stone@corvane.example"
+        self.post("/api/draft", {"email": email})
+        after = self.post("/api/received", {"id": "OI-001"}).get_json()
+        self.assertFalse(next(i for i in after["items"] if i["id"] == "OI-001")["overdue"])
+        self.assertNotIn(email, after["drafts"])
+        self.assertEqual(next(p for p in after["plans"] if p["to_email"] == email)["stage"], "Reminder 2")
+
+    def test_fixing_details_releases_items(self):
+        after = self.post("/api/fix", {"id": "OI-019", "email": "felix@merrowby.example"}).get_json()
+        self.assertIn("Felix Arsenault", [p["to_name"] for p in after["plans"]])
+        after = self.post("/api/fix", {"id": "OI-032", "due": "2026-12-21"}).get_json()
+        bianca = next(p for p in after["plans"] if p["to_name"] == "Bianca Rossi")
+        self.assertEqual([i["id"] for i in bianca["items"]], ["OI-031", "OI-032"])
+
+    def test_export_keeps_changes_and_opens_again(self):
+        self.post("/api/received", {"id": "OI-001"})
+        saved = self.web.get("/api/export").data
+        book = rules.load(saved)
+        self.assertEqual((book.item("OI-001").status, book.item("OI-001").received), ("Received", date(2026, 12, 29)))
+        self.assertIn("Change log", openpyxl.load_workbook(io.BytesIO(saved)).sheetnames)
+
+    def test_other_websites_cannot_press_buttons(self):
+        self.assertEqual(self.web.post("/api/received", json={"id": "OI-001"}).status_code, 403)
+
+    def test_busy_model_falls_through_to_the_next(self):
+        ai.switched_off.clear()
+        plan = next(p for p in rules.plan_emails(rules.load(SAMPLE)) if p["to_name"] == "Bianca Rossi")
+        good = ai.template_email(plan)
+
+        def fake(provider, model, *_):
+            if provider == "gemini":
+                raise ai.AIUnavailable("busy")
+            return good
+        with patch.object(ai, "ask", fake):
+            result = ai.write_email(plan, set(), set())
+        self.assertEqual((result["ai"], result["model"]), (True, "openai/gpt-oss-120b"))
+
+    def test_waits_for_a_busy_service_before_using_the_template(self):
+        ai.switched_off.clear()
+        plan = next(p for p in rules.plan_emails(rules.load(SAMPLE)) if p["to_name"] == "Bianca Rossi")
+        answers = iter([ai.AIUnavailable("busy")] * len(ai.WRITERS) + [ai.template_email(plan)])
+
+        def fake(*_):
+            answer = next(answers)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        with patch.object(ai, "ask", fake), patch.object(ai, "wait_for_slot", lambda *_: 5) as _:
+            self.assertTrue(ai.write_email(plan, set(), set())["ai"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,348 @@
+"""Local web server for the Outstanding Items Chaser. Start it with: python app.py"""
+from __future__ import annotations
+
+import io
+import threading
+from datetime import date
+from pathlib import Path
+
+from flask import Flask, jsonify, request, send_file, send_from_directory
+
+import ai
+import rules
+from checks import check_email, pretty
+
+ROOT = Path(__file__).parent
+app = Flask(__name__, static_folder="static")
+app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024
+lock = threading.RLock()
+
+
+class State:
+    book: rules.Book | None = None
+    filename = ""
+    drafts: dict[str, dict] = {}   # keyed by the recipient's address
+    log: list[dict] = []
+    skipped: set[str] = set()      # people the manager chose not to chase this time
+    version = 0                    # goes up with every new file, so late AI answers can't land in the wrong one
+
+
+state = State()
+
+
+class Problem(Exception):
+    def __init__(self, message: str, code: int = 400):
+        super().__init__(message)
+        self.message, self.code = message, code
+
+
+@app.errorhandler(Problem)
+def on_problem(error):
+    return jsonify(error=error.message), error.code
+
+
+@app.errorhandler(rules.BadFile)
+def on_bad_file(error):
+    return jsonify(error=str(error)), 400
+
+
+@app.errorhandler(413)
+def on_too_big(_):
+    return jsonify(error="That file is over 10 MB. This tool expects a small register."), 413
+
+
+@app.before_request
+def same_page_only():
+    """Other websites open in the same browser must not be able to press buttons here."""
+    if request.method == "POST" and request.headers.get("X-Chaser") != "1":
+        raise Problem("This request didn't come from the tool's own page.", 403)
+
+
+def book() -> rules.Book:
+    if state.book is None:
+        raise Problem("Load an Excel file first.", 409)
+    return state.book
+
+
+def signature(plan: dict) -> str:
+    """Changes whenever the facts behind an email change, so an old draft can't be approved."""
+    return repr((plan["stage"], plan["from_name"], plan["cc"], plan["to_email"],
+                 [(i["id"], i["title"], i["due"], i["stage"], i["notes"]) for i in plan["items"]]))
+
+
+def names_and_titles(b: rules.Book) -> tuple[set[str], set[str]]:
+    people = set(b.contacts) | {c.escalation_name for c in b.contacts.values()}
+    people |= {i.requested_by for i in b.items} | {i.owed_by for i in b.items}
+    return people - {""}, {i.title for i in b.items if i.title}
+
+
+def find_plan(email: str) -> dict:
+    plan = next((p for p in rules.plan_emails(book()) if p["to_email"].lower() == email.lower()), None)
+    if plan is None:
+        raise Problem("This person has nothing that needs a reminder right now.", 409)
+    return plan
+
+
+def snapshot():
+    if state.book is None:
+        return jsonify(loaded=False)
+    data = rules.describe(state.book)
+    current = {p["to_email"].lower(): signature(p) for p in data["plans"]}
+    for key in [k for k, d in state.drafts.items() if current.get(k) != d["signature"]]:
+        del state.drafts[key]      # the facts changed, so the draft is out of date
+    return jsonify(loaded=True, filename=state.filename, drafts=state.drafts, log=state.log, skipped=sorted(state.skipped),
+                   ai_off=bool(ai.switched_off), **data)
+
+
+def record(action: str, items: list[str], detail: str) -> None:
+    state.log.append({"action": action, "items": items, "detail": detail})
+
+
+@app.get("/")
+def home():
+    return send_from_directory("static", "index.html")
+
+
+@app.get("/api/state")
+def get_state():
+    with lock:
+        return snapshot()
+
+
+@app.post("/api/load")
+def load():
+    if request.args.get("sample"):
+        name, raw = "Project 1 sample data.xlsx", (ROOT / "data" / "sample.xlsx").read_bytes()
+    else:
+        upload = request.files.get("file")
+        if upload is None:
+            raise Problem("No file was chosen.")
+        name, raw = upload.filename or "register.xlsx", upload.read()
+    new = rules.load(raw)
+    with lock:
+        state.book, state.filename, state.drafts, state.log, state.skipped = new, name, {}, [], set()
+        state.version += 1
+        return snapshot()
+
+
+@app.post("/api/settings")
+def settings():
+    data = request.get_json(force=True)
+    limits = {"gap_days": (0, 90), "escalate_after": (1, 10), "heads_up_days": (0, 60)}
+    values = {}
+    for name, (low, high) in limits.items():
+        if name in data:
+            try:
+                values[name] = int(data[name])
+            except (TypeError, ValueError):
+                raise Problem("Settings must be whole numbers.") from None
+            if not low <= values[name] <= high:
+                raise Problem(f"That setting must be between {low} and {high}.")
+    with lock:
+        for name, value in values.items():
+            setattr(book().settings, name, value)
+        return snapshot()
+
+
+@app.post("/api/ai")
+def ai_switch():
+    ai.switched_off.clear()
+    if request.get_json(force=True).get("off"):
+        ai.switched_off.update({"gemini", "groq"})
+    with lock:
+        return snapshot()
+
+
+@app.post("/api/draft")
+def draft():
+    email = str(request.get_json(force=True).get("email", ""))
+    with lock:
+        plan, version = find_plan(email), state.version
+        people, titles = names_and_titles(book())
+    result = ai.write_email(plan, people, titles)
+    review = (ai.review_email(result["subject"], result["body"], plan, result["model"]) if result["ai"]
+              else {"ran": False, "model": None, "unsupported": []})
+    with lock:
+        if state.version != version:
+            raise Problem("A new file was loaded while this was being written.", 409)
+        state.skipped.discard(email.lower())
+        state.drafts[email.lower()] = {**result, "problems": [], "review": review, "edited": False,
+                                       "signature": signature(plan)}
+        return snapshot()
+
+
+@app.post("/api/draft/edit")
+def edit_draft():
+    data = request.get_json(force=True)
+    email = str(data.get("email", "")).lower()
+    with lock:
+        plan, current = find_plan(email), state.drafts.get(email)
+        if current is None:
+            raise Problem("There's no draft to edit yet.", 409)
+        subject, body = str(data.get("subject", "")).strip(), str(data.get("body", "")).strip()
+        if (subject, body) != (current["subject"], current["body"]):
+            people, titles = names_and_titles(book())
+            current.update(subject=subject, body=body, edited=True,
+                           problems=check_email(subject, body, plan, people, titles),
+                           review={"ran": False, "model": None, "unsupported": []})
+        return snapshot()
+
+
+@app.post("/api/approve")
+def approve():
+    data = request.get_json(force=True)
+    email = str(data.get("email", "")).lower()
+    with lock:
+        plan, current = find_plan(email), state.drafts.get(email)
+        if current is None or current["signature"] != signature(plan):
+            raise Problem("The facts changed since this was written. Draft it again.", 409)
+        if (data.get("subject"), data.get("body")) != (current["subject"], current["body"]):
+            raise Problem("The text changed after it was checked. Check it again first.", 409)
+        if current["problems"] and not data.get("override"):
+            raise Problem("This email still has problems. Fix them, or confirm that you want to approve it anyway.", 409)
+        ids = [i["id"] for i in plan["items"]]
+        for item_id in ids:
+            item = book().item(item_id)
+            item.reminders += 1
+            item.last_reminder = book().settings.today
+        detail = (f"{plan['stage']} from {plan['from_name']} to {plan['to_name']} <{plan['to_email']}>"
+                  + (f", copy to {plan['cc']['name']}" if plan["cc"] else "")
+                  + (". Approved with open warnings" if current["problems"] else "")
+                  + ". Written by: " + current["model"] + (", edited by a person" if current["edited"] else "")
+                  + ". Logged only, not sent.")
+        state.log.append({"action": "Email approved", "items": ids, "detail": detail,
+                          "email": {"subject": current["subject"], "body": current["body"]}})
+        state.drafts.pop(email, None)
+        return snapshot()
+
+
+@app.post("/api/skip")
+def skip():
+    email = str(request.get_json(force=True).get("email", "")).lower()
+    with lock:
+        plan = find_plan(email)
+        state.drafts.pop(email, None)
+        state.skipped.add(email)
+        record("Email skipped", [i["id"] for i in plan["items"]], f"No reminder to {plan['to_name']} this time.")
+        return snapshot()
+
+
+def open_item(item_id: str) -> rules.Item:
+    item = book().item(item_id)
+    if item is None:
+        raise Problem(f"{item_id} isn't in this file.", 404)
+    if not rules.is_open(item):
+        raise Problem(f"{item_id} is already {item.status.lower()}.", 409)
+    return item
+
+
+@app.post("/api/received")
+def received():
+    item_id = str(request.get_json(force=True).get("id", ""))
+    with lock:
+        item = open_item(item_id)
+        item.status, item.received = "Received", book().settings.today
+        record("Marked received", [item.id], f"{item.title}, from {item.owed_by}.")
+        return snapshot()
+
+
+@app.post("/api/fix")
+def fix():
+    """A person fills in a missing or wrong detail."""
+    data = request.get_json(force=True)
+    with lock:
+        item = open_item(str(data.get("id", "")))
+        done = []
+        if data.get("due"):
+            try:
+                due = date.fromisoformat(str(data["due"]))
+            except ValueError:
+                raise Problem("Enter the due date as a full date.") from None
+            if due == item.due:
+                item.due_confirmed = True
+                done.append(f"due date {pretty(due)} confirmed as right")
+            else:
+                done.append(f"due date set to {pretty(due)}" + (f" (was {pretty(item.due)})" if item.due else ""))
+                item.due = due
+                item.due_confirmed = False
+                item.problems = [p for p in item.problems if not p.startswith("Date due")]
+        if data.get("email"):
+            email = str(data["email"]).strip()
+            if not rules.EMAIL_RE.match(email):
+                raise Problem("That isn't a full email address.")
+            for other in book().items:
+                if other.owed_by == item.owed_by:
+                    other.email = email
+            if item.owed_by in book().contacts:
+                book().contacts[item.owed_by].email = email
+            done.append(f"email for {item.owed_by} set to {email}")
+        if not done:
+            raise Problem("Nothing was changed.")
+        record("Detail fixed by a person", [item.id], "; ".join(done).capitalize() + ".")
+        return snapshot()
+
+
+@app.post("/api/escalation")
+def escalation():
+    data = request.get_json(force=True)
+    person, name, email = (str(data.get(k, "")).strip() for k in ("person", "name", "email"))
+    if not name or not rules.EMAIL_RE.match(email):
+        raise Problem("Enter a name and a full email address.")
+    with lock:
+        contact = book().contacts.get(person)
+        if contact is None:
+            raise Problem(f"{person} isn't in the Contacts tab.", 404)
+        contact.escalation_name, contact.escalation_email = name, email
+        record("Detail fixed by a person", [], f"Escalation contact for {person} set to {name} <{email}>.")
+        return snapshot()
+
+
+@app.post("/api/reply")
+def read_reply():
+    data = request.get_json(force=True)
+    person, text = str(data.get("person", "")), str(data.get("text", "")).strip()
+    if len(text) < 5:
+        raise Problem("Paste the reply first.")
+    if len(text) > 6000:
+        raise Problem("That reply is too long. Paste only the new part, under 6,000 characters.")
+    with lock:
+        items = [i for i in rules.describe(book())["items"] if i["owed_by"] == person and i["status"].lower() == "open"]
+        today = book().settings.today
+    if not items:
+        raise Problem("This person has no open items.", 409)
+    return jsonify(ai.read_reply(text, items, today))
+
+
+@app.post("/api/reply/apply")
+def apply_reply():
+    data = request.get_json(force=True)
+    kind, quote = str(data.get("kind", "")), str(data.get("quote", ""))[:300]
+    with lock:
+        item, today = open_item(str(data.get("id", ""))), book().settings.today
+        if kind == "received":
+            item.status, item.received = "Received", today
+            record("Marked received", [item.id], f"From a reply by {item.owed_by}: “{quote}”")
+        else:
+            if kind == "promised" and data.get("date"):
+                try:
+                    note = f"Promised for {pretty(date.fromisoformat(str(data['date'])))}"
+                except ValueError:
+                    raise Problem("That promised date can't be read.") from None
+            else:
+                note = f"Reply on {pretty(today)}: “{quote}”"
+            item.notes = f"{item.notes}; {note}" if item.notes else note
+            record("Note added from a reply", [item.id], f"{note}. The due date was not changed.")
+        return snapshot()
+
+
+@app.get("/api/export")
+def export():
+    with lock:
+        content = rules.export(book(), state.log)
+    return send_file(io.BytesIO(content), as_attachment=True, download_name="register-updated.xlsx",
+                     mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+if __name__ == "__main__":
+    print("\n  Outstanding Items Chaser is running at http://127.0.0.1:5000\n  Press Ctrl+C to stop.\n")
+    app.run(host="127.0.0.1", port=5000, threaded=True)

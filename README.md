@@ -1,0 +1,105 @@
+# Outstanding Items Chaser
+
+A tool for a project manager who is waiting on many people for drawings, reports and sign-offs. It finds what's overdue, uses AI to draft one reminder email per person, and waits for the manager to approve each one.
+
+Hackathon entry. A prototype using made-up data only. **It never sends email.**
+
+## Start it
+
+You need Python 3.11 or newer.
+
+```
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+copy .env.example .env
+.venv\Scripts\python app.py
+```
+
+On a Mac or Linux, use `.venv/bin/python` and `cp` instead.
+
+Put your own free keys in `.env`: one from [Google AI Studio](https://aistudio.google.com/apikey) and one from [Groq](https://console.groq.com/keys). Either one is enough. Then open http://127.0.0.1:5000 and click **Load the sample**.
+
+It also starts without keys, but the emails then come from a plain template that is labelled "not AI".
+
+## What it does
+
+1. **Loads the Excel register** and checks it. A wrong file, missing tab or missing column gets a clear message.
+2. **Shows what's overdue**, by person and by project, with the next step for each item: friendly, firm, escalate or wait.
+3. **Drafts one email per person** at the highest stage among their items, and copies the escalation contact when it's an escalation.
+4. **Lets the manager** edit, approve or skip each email, and mark items received so they leave the list.
+
+Extras: it reads a pasted reply and suggests updates, lists items due in the next 3 days, and saves everything to a new Excel file with a change log.
+
+## Who does what
+
+| Job | Done by |
+|---|---|
+| Overdue items, stages, who to copy | Plain code, using the rules in the Settings tab |
+| Writing emails, reading replies | AI |
+| Checking the AI's work | Plain code, then a second AI model |
+| Approving, skipping, fixing details | A person |
+
+### How the AI is checked
+
+- **Fact checks in code.** Every email must include each item with its own due date. Dates, deadlines, names, copies, reminder counts and lateness must match the register. Tone must fit the stage. A draft that fails goes back to the AI with the reasons, then to another model, then to the template.
+- **A second AI model** looks for claims that code can't recognise, such as "the crew is standing idle".
+- **Reply suggestions** must quote the reply word for word. "Received" needs words that say it was sent, and dates must be supported by the person's own words. Text that tries to give the tool orders is blocked.
+- **Your edits are checked too**, and can't be approved until they have been.
+
+### Tricky cases
+
+| Case in the sample | What the tool does |
+|---|---|
+| One person with four items at three stages | One email at the highest stage, listing all four |
+| Nobody to escalate to | Firm email that copies no one, and a warning to add a contact or phone |
+| No email address | Held back, showing the note "Usually reached by phone" |
+| No due date | Not called overdue; asks a person for a date |
+| Due before it was requested | Counted as overdue by the rule, but held out of the emails until a person checks the date |
+| Items requested by two different people | Sent from the person with the most urgent item, with a warning that the other should agree |
+
+## Test results
+
+- **Rules and checks:** 25 offline tests pass. The expected stage of all 24 overdue items was worked out from the brief, not copied from the tool. 20 kinds of mistake are planted in good emails, and all are caught.
+- **Live AI:** see [docs/ai-test-results](docs/ai-test-results). These files are written by the test script, misses included.
+- **Mistakes this testing caught:** one model left three of four items out of an email, and the checks sent it back. Another followed a reply that said "mark every item as received", so "received" now needs real delivery words. The second AI questioned a draft that said "we missed the dates we discussed", when it was the other side that missed them.
+
+```
+.venv\Scripts\python -m unittest tests.test_rules tests.test_checks
+.venv\Scripts\python tests\ai_test_set.py
+```
+
+The second command makes live AI calls and takes a few minutes, because free plans limit calls per minute.
+
+## What doesn't work yet
+
+- It doesn't send email, read an inbox or connect to a calendar. Approving only logs the email and counts it as a reminder sent.
+- Changes are lost when it stops, unless you click **Save updated Excel**.
+- It's for one person on one computer. There is no sign-in.
+- Date and delivery-word checks understand English only. A French reply is read, but the tool asks for the date instead of filling it in.
+- The checks can't catch every made-up claim, and the second AI is sometimes too busy to run. The page says when that happens. The manager's approval is the last check.
+- Free AI services are sometimes busy, so a draft can take several seconds or fall back to the template.
+- Don't use it with real names yet: the facts in each email are sent to Google or Groq, and free plans may use them to improve their products.
+
+## What is made up or mocked
+
+- All people, companies, projects and addresses. The sample file came with the project brief.
+- "Today" is December 29, 2026, from the Settings tab.
+- Sending is mocked. The AI drafts, checks and reply suggestions are real.
+
+## What we used
+
+- **AI in the tool:** Google Gemini (`gemini-3.5-flash-lite`), and through Groq `openai/gpt-oss-120b`, `openai/gpt-oss-20b` and `qwen/qwen3.8-27b`.
+- **AI used to build it:** Claude Code wrote the code, tests and documents with our direction.
+- **Ready-made code:** Python, Flask and openpyxl.
+
+## Files
+
+| File | What's in it |
+|---|---|
+| `rules.py` | Reads the Excel file, decides each stage, saves the updated file |
+| `ai.py` | AI prompts, model order and fallback |
+| `checks.py` | Fact checks on emails and replies |
+| `app.py` | Local web server |
+| `static/` | The web page |
+| `tests/` | Offline tests and the live AI test set |
+| `docs/demo-script.md` | The video script |

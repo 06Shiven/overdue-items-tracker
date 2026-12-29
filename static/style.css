@@ -91,6 +91,11 @@ blockquote { margin: 6px 0; padding: 8px 12px; background: var(--wash); border-r
 #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--ink); color: #fff; border-radius: 6px; padding: 11px 18px; max-width: min(560px, 90vw); opacity: 0; pointer-events: none; }
 #toast.show { opacity: 1; } #toast.bad { background: var(--escalate); }
 
+.approved { display: grid; gap: 10px; margin-bottom: 18px; }
+.scores { font-size: 17px; margin: 6px 0 10px; display: flex; flex-wrap: wrap; gap: 0 28px; } .scores b { font-size: 26px; margin-right: 4px; }
+.saved { display: grid; gap: 8px; margin-top: 22px; }
+table.narrow { min-width: 0; max-width: 780px; }
+
 @media (max-width: 860px) {
   .mail, .two, .fixline { grid-template-columns: 1fr; }
   .counts { grid-template-columns: repeat(2, 1fr); gap: 12px 0; }

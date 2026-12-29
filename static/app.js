@@ -3,6 +3,7 @@
 
 let data = { loaded: false };
 let tab = "overdue", groupBy = "person", chosen = null, compare = null;
+let results = null, approved = null;
 let busy = new Set(), progress = null, reply = { person: "", text: "", result: null, busy: false };
 const edits = {};   // unsaved typing, by recipient
 const main = document.getElementById("main");
@@ -56,6 +57,7 @@ async function loadFile(file) {
   if (file) form.append("file", file);
   tab = "overdue"; chosen = compare = null; reply = { person: "", text: "", result: null, busy: false };
   for (const key of Object.keys(edits)) delete edits[key];
+  approved = null;
   if (await act(file ? "/api/load" : "/api/load?sample=1", form)) toast(`Loaded ${plural(data.counts.total, "item")}`);
 }
 
@@ -64,18 +66,19 @@ async function loadFile(file) {
 function render() {
   const top = document.getElementById("counts"), tabs = document.getElementById("tabs");
   top.hidden = tabs.hidden = !data.loaded;
-  document.getElementById("save").hidden = !data.loaded;
+  document.getElementById("save").hidden = document.getElementById("reset").hidden = !data.loaded;
+  if (!data.loaded) document.getElementById("fileline").textContent = "Finds what's overdue, drafts one reminder per person, and waits for your approval.";
   if (!data.loaded) { main.replaceChildren(emptyView()); return; }
-  document.getElementById("fileline").textContent = `${data.filename}. Today is treated as ${day(data.settings.today)}.`;
+  document.getElementById("fileline").textContent = `${data.filename}. Today is treated as ${day(data.settings.today)}. ${data.autosaved ? "Changes are saved on this computer." : "Changes aren't being saved. Use Save updated Excel."}`;
   const c = data.counts;
   top.replaceChildren(...[[c.overdue, "overdue"], [data.plans.length, "people to remind now"], [c.waiting, "reminded recently, waiting"],
     [c.needs_person, "need a person to check"], [c.due_soon, `due in the next ${data.settings.heads_up_days} days`]]
     .map(([n, label]) => h("div", {}, h("b", {}, String(n)), label)));
   const list = [["overdue", "Overdue"], ["emails", `Emails (${data.plans.length})`], ["fix", `Needs a person (${c.needs_person})`],
-    ["reply", "Read a reply"], ["log", `Log (${data.log.length})`]];
+    ["reply", "Read a reply"], ["log", `Log (${data.log.length})`], ["results", "Test results"]];
   tabs.replaceChildren(...list.map(([id, label]) => h("button", { type: "button", "aria-current": String(tab === id),
     onclick: () => { tab = id; render(); } }, label)));
-  main.replaceChildren(...{ overdue: overdueView, emails: emailsView, fix: fixView, reply: replyView, log: logView }[tab]().filter(Boolean));
+  main.replaceChildren(...{ overdue: overdueView, emails: emailsView, fix: fixView, reply: replyView, log: logView, results: resultsView }[tab]().filter(Boolean));
 }
 
 function emptyView() {
@@ -157,7 +160,7 @@ async function draftAll() {
 }
 
 function emailsView() {
-  if (!data.plans.length) return [h("p", { class: "note good" }, "Nobody needs a reminder right now.")];
+  if (!data.plans.length) return [approvedNote(), h("p", { class: "note good" }, "Nobody needs a reminder right now.")];
   if (!data.plans.some(p => keyOf(p) === chosen)) chosen = keyOf(data.plans[0]);
   const plan = data.plans.find(p => keyOf(p) === chosen);
   const bar = h("div", { class: "bar" },
@@ -167,7 +170,7 @@ function emailsView() {
       button(compare ? "Back to the list" : "Compare two", () => { compare = compare ? null : pickPair(); render(); }, "light"),
       button(progress ? `Drafting ${progress.done} of ${progress.total}` : data.ai_off ? "Draft all from the template" : "Draft all with AI", draftAll, "", !!progress)));
   if (compare) return [bar, h("div", { class: "two" }, compareSide(0), compareSide(1))];
-  return [bar, h("div", { class: "mail" }, h("div", { class: "people" }, ...data.plans.map(personButton)), draftSheet(plan))];
+  return [bar, approvedNote(), h("div", { class: "mail" }, h("div", { class: "people" }, ...data.plans.map(personButton)), draftSheet(plan))];
 }
 function pickPair() {
   const ready = data.plans.filter(draftOf), find = stage => ready.find(p => p.stage === stage);
@@ -203,7 +206,7 @@ function draftSheet(plan) {
   const checkButton = button("Check my edits", () => act("/api/draft/edit", { email: plan.to_email, subject: subject.value, body: body.value }).then(ok => { if (ok) { delete edits[key]; render(); } }), "light");
   const approve = button(draft.problems.length ? "Approve anyway" : "Approve", async () => {
     if (draft.problems.length && !confirm("This email has problems the checks found. Approve it anyway?")) return;
-    if (await act("/api/approve", { email: plan.to_email, subject: draft.subject, body: draft.body, override: draft.problems.length > 0 }, `Approved and logged for ${plan.to_name}. Not sent.`)) { delete edits[key]; render(); }
+    if (await act("/api/approve", { email: plan.to_email, subject: draft.subject, body: draft.body, override: draft.problems.length > 0 }, `Approved and logged for ${plan.to_name}. Not sent.`)) { delete edits[key]; approved = { name: plan.to_name, email: data.log[data.log.length - 1].email }; render(); }
   });
   const sync = () => { checkButton.hidden = !changed(); approve.disabled = changed(); };
   const typed = () => { edits[key] = { subject: subject.value, body: body.value }; sync(); };
@@ -212,6 +215,17 @@ function draftSheet(plan) {
     h("div", { class: "row" }, approve, checkButton, button("Skip this time", () => act("/api/skip", { email: plan.to_email }, `Skipped ${plan.to_name}`), "light"),
       button("Write it again", () => draftOne(plan), "plain")));
   return sheet;
+}
+async function copy(text, what) {
+  try { await navigator.clipboard.writeText(text); toast(`${what} copied`); }
+  catch { toast("Your browser blocked copying. Open the email in the Log and select the text.", true); }
+}
+function copyRow(email) {
+  return h("div", { class: "row" }, button("Copy message", () => copy(email.body, "Message"), "small"), button("Copy subject", () => copy(email.subject, "Subject"), "light small"),
+    button("Copy To address", () => copy(email.to, "To address"), "light small"), email.cc ? button("Copy Cc address", () => copy(email.cc, "Cc address"), "light small") : null);
+}
+function approvedNote() {
+  return approved && h("div", { class: "note good approved" }, h("p", {}, h("b", {}, `Approved for ${approved.name}. `), "Nothing was sent. Copy it into your own mail app if you want to send it."), copyRow(approved.email));
 }
 function checkNotes(draft) {
   const notes = [];
@@ -320,10 +334,62 @@ function replyResult() {
 function logView() {
   return [h("div", { class: "bar" }, h("div", {}, h("h2", {}, "What people decided"), h("p", { class: "soft" }, "Save updated Excel keeps this list in a Change log tab."))),
     ...(data.log.length ? [...data.log].reverse().map(e => h("div", { class: "fixline", style: "display:block" }, h("h3", {}, e.action + (e.items.length ? `: ${e.items.join(", ")}` : "")), h("p", { class: "soft" }, e.detail),
-      e.email ? h("details", {}, h("summary", {}, "Show the email"), h("pre", {}, `${e.email.subject}\n\n${e.email.body}`)) : null)) : [h("p", { class: "note" }, "Nothing yet.")])];
+      e.email ? h("details", {}, h("summary", {}, "Show the email"), h("pre", {}, `${e.email.subject}\n\n${e.email.body}`), copyRow(e.email)) : null)) : [h("p", { class: "note" }, "Nothing yet.")])];
+}
+
+// ---------- test results ----------
+
+function resultsView() {
+  if (!results) { loadResults(); return [h("p", { class: "note" }, "Running the checks…")]; }
+  if (results.error) return [h("p", { class: "note bad" }, results.error), button("Try again", () => { results = null; render(); }, "light")];
+  const wrong = results.checks.filter(c => c.mistake), fine = results.checks.filter(c => !c.mistake), right = list => list.filter(c => c.right).length;
+  return [h("div", { class: "bar" }, h("div", {}, h("h2", {}, "How well it works, misses included"), h("p", { class: "soft" }, "These use the sample file, not the file you have open.")),
+      button("Run the code checks again", () => { results = null; render(); }, "light")),
+    h("section", { class: "group" }, h("h3", {}, "Code checks, run just now on this computer"),
+      h("p", { class: "scores" }, h("span", {}, h("b", {}, `${right(wrong)} of ${wrong.length}`), " planted mistakes caught"), h("span", {}, h("b", {}, `${right(fine)} of ${fine.length}`), " true statements left alone")),
+      h("details", {}, h("summary", {}, "Show every planted mistake"), grid(["Planted in a good email", "Email to", "What the checks said", "Right"],
+        results.checks.map(c => [c.what, c.to, c.said[0] || "Nothing, it passed", c.right ? "Yes" : "No"])))),
+    h("h2", { style: "margin:34px 0 4px" }, "Saved results from live AI runs"), h("p", { class: "soft" }, "The test script wrote these files. They aren't run again here."),
+    ...results.saved.map(text => h("section", { class: "group saved" }, ...page(text)))];
+}
+async function loadResults() {
+  let found;
+  try { found = await call("/api/results"); } catch (error) { found = { error: error.message }; }
+  results = found;
+  if (tab === "results") render();
+}
+function grid(head, rows) {
+  const cell = text => text === "Yes" ? h("span", { class: "chip friendly" }, "Yes") : text === "No" ? h("span", { class: "chip escalate" }, "No") : text;
+  return h("div", { class: "scroll" }, h("table", { class: head.length < 3 ? "narrow" : "" }, h("thead", {}, h("tr", {}, ...head.map(t => h("th", {}, t)))),
+    h("tbody", {}, ...rows.map(r => h("tr", {}, ...r.map(t => h("td", {}, cell(t))))))));
+}
+// Shows the simple Markdown our test script writes: headings, tables, lists and paragraphs.
+function page(text) {
+  const out = [], plain = s => s.replaceAll("**", "").replaceAll("`", ""), cells = l => l.slice(1, -1).split("|").map(c => plain(c.trim()));
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    if (line.startsWith("# ")) out.push(h("h3", {}, line.slice(2)));
+    else if (line.startsWith("|")) {
+      const rows = [];
+      while (i < lines.length && lines[i].trim().startsWith("|")) rows.push(cells(lines[i++].trim()));
+      out.push(grid(rows[0], rows.slice(2)));
+    } else if (line.startsWith("- ")) out.push(h("p", { class: "small" }, "• " + plain(line.slice(2))));
+    else if (line.startsWith("**")) out.push(h("p", {}, h("b", {}, plain(line))));
+    else out.push(h("p", { class: "soft small" }, plain(line)));
+  }
+  return out;
 }
 
 // ---------- start ----------
+
+document.getElementById("reset").addEventListener("click", async () => {
+  if (!confirm("Start over? This clears the open file, drafts and log from the tool. Your Excel file isn't touched.")) return;
+  approved = null; tab = "overdue"; compare = chosen = null; reply = { person: "", text: "", result: null, busy: false };
+  for (const key of Object.keys(edits)) delete edits[key];
+  act("/api/reset", {}, "Cleared");
+});
 
 document.getElementById("file").addEventListener("change", e => { const file = e.target.files[0]; e.target.value = ""; if (file) loadFile(file); });
 document.addEventListener("dragover", e => { e.preventDefault(); main.querySelector(".empty")?.classList.add("over"); });

@@ -1,6 +1,7 @@
 """Rules, file handling and the web server. No AI and no internet needed."""
 import io
 import sys
+import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
@@ -175,6 +176,20 @@ class Server(unittest.TestCase):
         log = self.post("/api/settings", {"gap_days": 10}).get_json()["log"]
         self.assertIn("Felix Arsenault", log[0]["detail"])
         self.assertIn("10 days between reminders", log[1]["detail"])
+
+    def test_work_survives_a_restart_and_start_over_clears_it(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(server.app.config, AUTOSAVE=Path(folder) / "autosave.json"):
+            self.post("/api/received", {"id": "OI-011"})
+            self.post("/api/fix", {"id": "OI-020", "due": "2026-12-20"})
+            before = self.post("/api/draft", {"email": "tara.nguyen@ourcompany.example"}).get_json()
+            server.state.book, server.state.drafts, server.state.log = None, {}, []    # as if the tool was closed
+            self.assertTrue(server.restore())
+            self.assertEqual(self.web.get("/api/state").get_json(), before)
+            self.assertEqual(self.web.get("/api/export").status_code, 200)
+            self.assertFalse(self.post("/api/reset", {}).get_json()["loaded"])
+            self.assertFalse(server.restore())
+            (Path(folder) / "autosave.json").write_text("{broken", encoding="utf-8")
+            self.assertFalse(server.restore())
 
     def test_other_websites_cannot_press_buttons(self):
         self.assertEqual(self.web.post("/api/received", json={"id": "OI-001"}).status_code, 403)

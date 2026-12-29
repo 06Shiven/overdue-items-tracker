@@ -1,8 +1,12 @@
 """Local web server for the Outstanding Items Chaser. Start it with: python app.py"""
 from __future__ import annotations
 
+import base64
 import io
+import json
+import os
 import threading
+from dataclasses import asdict
 from datetime import date
 from pathlib import Path
 
@@ -12,10 +16,12 @@ from werkzeug.exceptions import HTTPException
 import ai
 import rules
 from checks import check_email, pretty
+from tests import planted
 
 ROOT = Path(__file__).parent
 app = Flask(__name__, static_folder="static")
 app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024
+app.config["AUTOSAVE"] = None      # set when the tool is started, so tests never touch your saved work
 lock = threading.RLock()
 
 
@@ -25,6 +31,7 @@ class State:
     drafts: dict[str, dict] = {}   # keyed by the recipient's address
     log: list[dict] = []
     skipped: set[str] = set()      # people the manager chose not to chase this time
+    save_failed = False
     version = 0                    # goes up with every new file, so late AI answers can't land in the wrong one
 
 
@@ -97,6 +104,45 @@ def find_plan(email: str) -> dict:
     return plan
 
 
+DATES = ("requested", "due", "received", "last_reminder")
+
+
+def save() -> None:
+    """Keeps the work on this computer, so closing the tool loses nothing."""
+    path = app.config["AUTOSAVE"]
+    if path is None or state.book is None:
+        return
+    b = state.book
+    content = json.dumps({
+        "filename": state.filename, "raw": base64.b64encode(b.raw).decode(), "warnings": b.warnings,
+        "items": [asdict(i) for i in b.items], "contacts": [asdict(c) for c in b.contacts.values()], "settings": asdict(b.settings),
+        "drafts": state.drafts, "log": state.log, "skipped": sorted(state.skipped)}, default=lambda d: d.isoformat())
+    try:
+        draft = path.with_suffix(".tmp")
+        draft.write_text(content, encoding="utf-8")
+        os.replace(draft, path)    # all or nothing, so a crash can't leave half a file
+        state.save_failed = False
+    except OSError:
+        state.save_failed = True
+
+
+def restore() -> bool:
+    path = app.config["AUTOSAVE"]
+    if path is None or not path.exists():
+        return False
+    try:
+        old = json.loads(path.read_text(encoding="utf-8"))
+        items = [rules.Item(**{**i, **{k: date.fromisoformat(i[k]) if i[k] else None for k in DATES}}) for i in old["items"]]
+        contacts = {c["name"]: rules.Contact(**c) for c in old["contacts"]}
+        settings_then = rules.Settings(**{**old["settings"], "today": date.fromisoformat(old["settings"]["today"])})
+        restored = rules.Book(items, contacts, settings_then, base64.b64decode(old["raw"]), old["warnings"])
+        filename, drafts, log, skipped = old["filename"], dict(old["drafts"]), list(old["log"]), set(old["skipped"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False               # unreadable, so start empty
+    state.book, state.filename, state.drafts, state.log, state.skipped = restored, filename, drafts, log, skipped
+    return True
+
+
 def snapshot():
     if state.book is None:
         return jsonify(loaded=False)
@@ -104,8 +150,10 @@ def snapshot():
     current = {p["to_email"].lower(): signature(p) for p in data["plans"]}
     for key in [k for k, d in state.drafts.items() if current.get(k) != d["signature"]]:
         del state.drafts[key]      # the facts changed, so the draft is out of date
+    if request.method == "POST":
+        save()
     return jsonify(loaded=True, filename=state.filename, drafts=state.drafts, log=state.log, skipped=sorted(state.skipped),
-                   ai_off=bool(ai.switched_off), **data)
+                   ai_off=bool(ai.switched_off), autosaved=app.config["AUTOSAVE"] is not None and not state.save_failed, **data)
 
 
 def record(action: str, items: list[str], detail: str) -> None:
@@ -137,6 +185,29 @@ def load():
         state.book, state.filename, state.drafts, state.log, state.skipped = new, name, {}, [], set()
         state.version += 1
         return snapshot()
+
+
+@app.post("/api/reset")
+def reset():
+    """Start over: forget the open file and the saved copy of it."""
+    with lock:
+        if app.config["AUTOSAVE"]:
+            try:
+                app.config["AUTOSAVE"].unlink(missing_ok=True)
+            except OSError:
+                raise Problem("The saved work couldn't be deleted. Try again.", 500) from None
+        state.book, state.filename, state.drafts, state.log, state.skipped = None, "", {}, [], set()
+        state.version += 1
+        return snapshot()
+
+
+@app.get("/api/results")
+def results():
+    """Runs the planted-mistake tests now, and returns the saved live AI results as they were written."""
+    sample = rules.load((ROOT / "data" / "sample.xlsx").read_bytes())
+    folder = ROOT / "docs" / "ai-test-results"
+    saved = [(folder / f"{n}.md").read_text(encoding="utf-8") for n in ("emails", "gemini", "groq") if (folder / f"{n}.md").exists()]
+    return jsonify(checks=planted.run(sample, *names_and_titles(sample)), saved=saved)
 
 
 @app.post("/api/settings")
@@ -229,7 +300,8 @@ def approve():
                   + ". Written by: " + current["model"] + (", edited by a person" if current["edited"] else "")
                   + ". Logged only, not sent.")
         state.log.append({"action": "Email approved", "items": ids, "detail": detail,
-                          "email": {"subject": current["subject"], "body": current["body"]}})
+                          "email": {"to": plan["to_email"], "cc": plan["cc"]["email"] if plan["cc"] else "",
+                                    "subject": current["subject"], "body": current["body"]}})
         state.drafts.pop(email, None)
         return snapshot()
 
@@ -369,5 +441,8 @@ def export():
 
 
 if __name__ == "__main__":
+    app.config["AUTOSAVE"] = ROOT / "autosave.json"
+    if restore():
+        print("\n  Picked up where you left off. Use Start over on the page to clear it.")
     print("\n  Outstanding Items Chaser is running at http://127.0.0.1:5000\n  Press Ctrl+C to stop.\n")
     app.run(host="127.0.0.1", port=5000, threaded=True)

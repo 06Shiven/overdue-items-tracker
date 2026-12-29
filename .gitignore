@@ -5,6 +5,7 @@
 __pycache__/
 *.pyc
 exports/
+autosave.*
 .claude/
 node_modules/
 .vercel/

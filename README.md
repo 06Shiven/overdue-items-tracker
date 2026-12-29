@@ -36,7 +36,7 @@ If port 5000 is taken, the tool says so. Set another one first: `set PORT=5001` 
 3. **Drafts one email per person** at the highest stage among their items, and copies the escalation contact when it's an escalation.
 4. **Lets the manager** edit, approve or skip each email, and mark items received so they leave the list.
 
-Extras: it reads a pasted reply and suggests updates, lists items due in the next 3 days, and saves everything to a new Excel file with a change log. Work is saved as you go, **Undo** takes back any of the last 20 decisions, approved emails have copy buttons for your own mail app, and the **Test results** tab shows how well the tool works, misses included.
+Extras: search, filter and sort the overdue list. It also reads a pasted reply and suggests updates, lists items due in the next 3 days, and saves everything to a new Excel file with a change log. Work is saved as you go, **Undo** takes back any of the last 20 decisions, approved emails have copy buttons for your own mail app, and the **Test results** tab shows how well the tool works, misses included.
 
 ## Who does what
 

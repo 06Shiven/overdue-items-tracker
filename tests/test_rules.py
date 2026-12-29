@@ -282,7 +282,8 @@ class Server(unittest.TestCase):
         plan = rules.plan_emails(server.state.book)[0]
         for error in (urllib.error.URLError("offline"), urllib.error.HTTPError("u", 401, "no", {}, None), http.client.IncompleteRead(b"")):
             with self.subTest(repr(error)), patch.dict("os.environ", {"GEMINI_API_KEY": "x", "GROQ_API_KEY": "x"}), \
-                    patch.dict(ai._resting, clear=True), patch.object(ai, "_post", side_effect=error) as post, patch.object(ai.time, "sleep") as sleep:
+                    patch.dict(ai._resting, clear=True), patch.object(ai, "switched_off", set()), \
+                    patch.object(ai, "_post", side_effect=error) as post, patch.object(ai.time, "sleep") as sleep:
                 self.assertEqual(ai.write_email(plan, set(), set())["model"], ai.TEMPLATE)
                 self.assertEqual(post.call_count, len(ai.WRITERS))
                 sleep.assert_not_called()

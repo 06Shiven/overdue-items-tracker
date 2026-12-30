@@ -104,10 +104,16 @@ table.narrow { min-width: 0; max-width: 780px; }
 .how { text-align: left; margin: 14px 0 0; padding-left: 22px; color: var(--soft); display: grid; gap: 4px; }
 
 .forms { display: grid; gap: 12px; align-content: start; }
+.stages { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 22px; }
+.stages button { font: inherit; color: inherit; text-align: left; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; cursor: pointer;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.stages button:hover { border-color: var(--blue); } .stages button[aria-pressed=true] { border-color: var(--blue); box-shadow: inset 0 0 0 1px var(--blue); background: #e5eef7; }
+.stages b { font-size: 24px; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .find { display: grid; grid-template-columns: 1fr 200px 200px; gap: 14px; margin-bottom: 22px; }
 .found { margin-bottom: 12px; }
 
 @media (max-width: 860px) {
+  .stages { grid-template-columns: 1fr 1fr; }
   .find { grid-template-columns: 1fr 1fr; } .find label:first-child { grid-column: 1 / -1; }
   .mail, .two, .fixline { grid-template-columns: 1fr; }
   .counts { grid-template-columns: repeat(2, 1fr); gap: 12px 0; }

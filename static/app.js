@@ -10,7 +10,7 @@ let busy = new Set(), progress = null, reply = { person: "", text: "", result: n
 const edits = {};   // unsaved typing, by recipient
 const main = document.getElementById("main");
 
-const STAGES = { "Reminder 1": ["Friendly", "friendly"], "Reminder 2": ["Firm", "firm"], "Escalate": ["Escalate", "escalate"],
+const STAGES = { "Reminder 1": ["Reminder 1", "friendly"], "Reminder 2": ["Reminder 2", "firm"], "Escalate": ["Escalate", "escalate"],
   "Wait": ["Wait", ""], "Needs a person": ["Needs a person", "fix"] };
 
 function h(tag, props = {}, ...children) {
@@ -159,7 +159,7 @@ function overdueView() {
   const box = h("div", {}), fill = () => box.replaceChildren(...overdueList().filter(Boolean));
   const search = h("input", { id: "search", type: "search", placeholder: "Item, person, project or ID", value: find.text, oninput: e => { find.text = e.target.value; fill(); } });
   const choose = (id, label, key, options) => {
-    const list = h("select", { id, onchange: e => { find[key] = e.target.value; fill(); } }, ...options.map(([value, text]) => h("option", { value }, text)));
+    const list = h("select", { id, onchange: e => { find[key] = e.target.value; render(); } }, ...options.map(([value, text]) => h("option", { value }, text)));
     list.value = find[key];
     return h("label", { for: id }, label, list);
   };
@@ -169,15 +169,24 @@ function overdueView() {
     h("div", { class: "bar" }, h("h2", {}, "What's overdue"), h("div", { class: "switch" }, pick("person", "By person"), pick("project", "By project"))),
     settingsBox(),
     ...data.warnings.map(w => h("p", { class: "note warn" }, w)),
+    stageCounts(),
     h("div", { class: "find" }, h("label", { for: "search" }, "Search", search),
       choose("step", "Next step", "step", [["", "All"], ...Object.entries(STAGES).map(([value, [text]]) => [value, text])]),
       choose("sort", "Sort by", "sort", [["late", "Most days late"], ["name", "Name"], ["count", "Most items"], ["high", "High priority first"]])),
     box];
 }
+// Counts every overdue item under the stage the rules give it, including items held back for a person.
+function stageCounts() {
+  return h("div", { class: "stages" }, ...["Reminder 1", "Reminder 2", "Escalate", "Wait"].map(step => {
+    const all = data.items.filter(i => i.rule_stage === step), held = all.filter(i => i.stage === "Needs a person").length;
+    return h("button", { type: "button", "aria-label": `${step}: ${plural(all.length, "item")}${held ? `, ${held} on hold` : ""}`, "aria-pressed": String(find.step === step), onclick: () => { find.step = find.step === step ? "" : step; render(); } },
+      chip(step), h("b", {}, String(all.length)), held ? h("span", { class: "soft small" }, `${all.length - held} ready, ${held} on hold`) : null);
+  }));
+}
 function overdueList() {
   const words = find.text.toLowerCase().split(/\s+/).filter(Boolean), filtering = words.length || find.step;
   const matches = i => words.every(w => [i.id, i.title, i.owed_by, i.organisation, i.project, i.blocking].join(" ").toLowerCase().includes(w));
-  const groups = new Map(), wanted = data.items.filter(i => i.overdue && matches(i) && (!find.step || i.stage === find.step));
+  const groups = new Map(), wanted = data.items.filter(i => i.overdue && matches(i) && (!find.step || i.stage === find.step || i.rule_stage === find.step));
   for (const item of wanted) {
     const key = groupBy === "person" ? item.owed_by || "Nobody listed" : item.project;
     if (!groups.has(key)) groups.set(key, []);
@@ -210,7 +219,8 @@ function itemTable(items, soon) {
       h("td", {}, i.title, h("div", { class: "soft small" }, i.id, i.priority.toLowerCase() === "high" ? h("b", { class: "high" }, "High priority") : null)),
       h("td", { "data-label": head[1] }, groupBy === "person" && !soon ? i.project : i.owed_by), h("td", { class: "num", "data-label": "Due" }, day(i.due)),
       h("td", { class: "num", "data-label": "Days late", hidden: soon }, soon ? "" : String(i.days_overdue)),
-      h("td", { "data-label": "Next step", hidden: soon }, i.stage ? chip(i.stage) : "", i.next_reminder ? h("div", { class: "soft small" }, `until ${day(i.next_reminder)}`) : null),
+      h("td", { "data-label": "Next step", hidden: soon }, i.stage ? chip(i.stage) : "", i.next_reminder ? h("div", { class: "soft small" }, `until ${day(i.next_reminder)}`) : null,
+        i.stage === "Needs a person" && i.rule_stage ? h("div", { class: "soft small" }, `then ${i.rule_stage}`) : null),
       h("td", { "data-label": "Holding up" }, i.blocking || h("span", { class: "soft" }, "Not given")),
       h("td", { class: "end" }, button("Mark received", () => act("/api/received", { id: i.id }, `${i.id} received and off the list`), "light small")))))));
 }

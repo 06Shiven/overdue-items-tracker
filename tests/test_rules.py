@@ -226,6 +226,13 @@ class Server(unittest.TestCase):
         for host in ("127.0.0.1:5000", "localhost:5001"):
             self.assertEqual(self.web.get("/api/state", headers={"Host": host}).status_code, 200)
 
+    def test_stage_counts_include_items_on_hold(self):
+        count = lambda key, name: sum(i[key] == name for i in self.state["items"])
+        self.assertEqual([count("rule_stage", s) for s in ("Reminder 1", "Reminder 2", "Escalate", "Wait")], [9, 7, 4, 4])
+        held = [i["id"] for i in self.state["items"] if i["rule_stage"] and i["stage"] == "Needs a person"]
+        self.assertEqual(set(held), HELD)
+        self.assertTrue(all(i["rule_stage"] == "Reminder 1" for i in self.state["items"] if i["id"] in HELD))
+
     def test_log_keeps_names_and_rule_changes(self):
         self.post("/api/fix", {"id": "OI-019", "email": "felix@cedar.example"})
         log = self.post("/api/settings", {"gap_days": 10}).get_json()["log"]

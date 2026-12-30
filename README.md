@@ -11,7 +11,7 @@ A project manager can be waiting on dozens of items from consultants, agencies a
 ## How it helps
 
 1. Load the Excel register. Missing tabs, missing columns and unreadable cells get a clear message.
-2. See what's overdue by person and by project, with the next step for each item: friendly, firm, escalate or wait.
+2. See what's overdue by person and by project, with a count for each stage: Reminder 1 (friendly), Reminder 2 (firm), Escalate or Wait.
 3. Draft one email per person, at the highest stage among their items. Escalations copy the right contact.
 4. Edit, approve or skip each email, and mark items received.
 5. Save a new Excel file with the changes and a log of what happened.

@@ -133,7 +133,7 @@ function render() {
 let shown = "", peopleAt = 0;
 function noteTyping() {
   const at = document.activeElement, inside = main.contains(at), label = at.textContent;
-  const typed = [...main.querySelectorAll("input[id]")].filter(i => i.value !== i.defaultValue).map(i => [i.id, i.value, i.defaultValue]);
+  const typed = [...main.querySelectorAll("input[id]")].filter(i => i.id !== "search" && i.value !== i.defaultValue).map(i => [i.id, i.value, i.defaultValue]);
   const range = inside && at.id && [at.selectionStart, at.selectionEnd, at.scrollTop];
   const twins = () => [...main.querySelectorAll("button")].filter(b => b.textContent === label), place = inside && !at.id ? twins().indexOf(at) : -1;
   return () => {

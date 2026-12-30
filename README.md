@@ -98,7 +98,7 @@ The app works without a key, using a plain template that is labelled "not AI". T
 
 On a Mac or Linux, use `.venv/bin/python` and forward slashes.
 
-- **Offline tests:** the first command runs 53 tests and needs no key. The expected stage of all 24 overdue items was worked out from the brief, not copied from the app.
+- **Offline tests:** the first command runs 54 tests and needs no key. The expected stage of all 24 overdue items was worked out from the brief, not copied from the app.
 - **Planted mistakes:** 41 mistakes are planted in good emails and all are caught. Seven true statements are checked too, so they aren't blocked. The **Test results** tab runs these again each time you open it.
 - **Live AI tests:** the second command makes real AI calls and takes a few minutes. Results are saved in [docs/ai-test-results](docs/ai-test-results), misses included. The second AI caught 5 of 5 invented claims in the latest run and 4 of 5 in an earlier one.
 - **What testing changed:** in one live run, 2 of 13 emails claimed reminders for items that had never been chased, and both checks missed it. Code now looks for that.

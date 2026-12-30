@@ -80,6 +80,15 @@ class Rules(unittest.TestCase):
         waiting = {i.id for i in self.book.items if rules.stage(i, self.book) == "Wait"}
         self.assertEqual(waiting, WAIT | {"OI-005", "OI-007", "OI-021", "OI-033"})
 
+    def test_template_passes_the_checks_whatever_the_rules_are(self):
+        people, titles = server.names_and_titles(self.book)
+        for after in (1, 2, 3, 5):
+            self.book.settings.escalate_after = after
+            for plan in rules.plan_emails(self.book):
+                with self.subTest(after=after, to=plan["to_name"]):
+                    email = ai.template_email(plan)
+                    self.assertEqual(server.check_email(email["subject"], email["body"], plan, people, titles), [])
+
 
 class BadInput(unittest.TestCase):
     def test_not_an_excel_file(self):

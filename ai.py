@@ -235,7 +235,8 @@ def template_email(plan: dict) -> dict:
                 f"brought in the first {'item' if chased == 1 else f'{chased} items'} below. In all,")
         text = (f"Our earlier reminders haven't {what} we're still waiting for:\n\n{listing}\n\n"
                 f"Please reply with a firm delivery date for each item.{copied}")
-    subject = {"Reminder 1": "Quick reminder", "Reminder 2": "Second reminder: delivery date needed",
+    second = all(i["reminders"] <= 1 for i in plan["items"])    # escalating later than usual means more reminders at this stage
+    subject = {"Reminder 1": "Quick reminder", "Reminder 2": f"{'Second' if second else 'Another'} reminder: delivery date needed",
                "Escalate": "Overdue: delivery date needed"}[plan["stage"]]
     projects = sorted({i["project"] for i in plan["items"]})
     return {"subject": f"{subject}, {', '.join(projects)}", "body": f"Hi {first},\n\n{text}\n\nThank you,\n{plan['from_name']}"}

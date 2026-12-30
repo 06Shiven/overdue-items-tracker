@@ -533,7 +533,7 @@ document.getElementById("save").addEventListener("click", async e => {
     const link = h("a", { href: URL.createObjectURL(await response.blob()), download: "register-updated.xlsx" });
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 10000);
-    toast("Saved register-updated.xlsx to your downloads");
+    toast("register-updated.xlsx is ready. If your browser asks, choose where to save it.");
   } catch (error) { toast(error instanceof TypeError ? "The tool's server isn't answering. Is it still running?" : error.message, true); }
 });
 document.getElementById("file").addEventListener("change", e => { const file = e.target.files[0]; e.target.value = ""; if (file) loadFile(file); });

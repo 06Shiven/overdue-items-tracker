@@ -98,7 +98,7 @@ The app works without a key, using a plain template that is labelled "not AI". T
 
 On a Mac or Linux, use `.venv/bin/python` and forward slashes.
 
-- **Offline tests:** the first command runs 52 tests and needs no key. The expected stage of all 24 overdue items was worked out from the brief, not copied from the app.
+- **Offline tests:** the first command runs 53 tests and needs no key. The expected stage of all 24 overdue items was worked out from the brief, not copied from the app.
 - **Planted mistakes:** 41 mistakes are planted in good emails and all are caught. Seven true statements are checked too, so they aren't blocked. The **Test results** tab runs these again each time you open it.
 - **Live AI tests:** the second command makes real AI calls and takes a few minutes. Results are saved in [docs/ai-test-results](docs/ai-test-results), misses included. The second AI caught 5 of 5 invented claims in the latest run and 4 of 5 in an earlier one.
 - **What testing changed:** in one live run, 2 of 13 emails claimed reminders for items that had never been chased, and both checks missed it. Code now looks for that.
@@ -107,7 +107,8 @@ On a Mac or Linux, use `.venv/bin/python` and forward slashes.
 
 - It doesn't send email, read an inbox or connect to a calendar. Approving only logs the email.
 - It's for one person on one computer. Work is kept unencrypted in `autosave.json`, and **Start over** deletes it.
-- Date and delivery-word checks understand English only.
+- Date and delivery-word checks understand English only. For a date in a French reply, the app asks a person instead of guessing.
+- AI can misread a pasted reply, such as taking a board meeting date for a delivery date. Nothing changes until a person accepts the suggestion.
 - The checks can't catch every made-up claim. The manager's approval is the last check.
 - Free AI plans limit calls, so a draft can be slow, miss its second check or fall back to the template. The page says when that happens.
 - Don't use real names yet. The facts in each email go to Google or Groq, and free plans may use them to improve their products.

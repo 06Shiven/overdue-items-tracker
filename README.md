@@ -111,4 +111,3 @@ The second command makes live AI calls and takes a few minutes, because free pla
 | `app.py` | Local web server |
 | `static/` | The web page |
 | `tests/` | Offline tests and the live AI test set |
-| `docs/demo-script.md` | The video script |

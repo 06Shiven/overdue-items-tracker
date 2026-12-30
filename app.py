@@ -28,6 +28,7 @@ from tests import planted
 ROOT = Path(__file__).parent
 app = Flask(__name__, static_folder="static")
 app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024
+app.config["TRUSTED_HOSTS"] = ["127.0.0.1", "localhost"]    # a website that points its own name here gets nothing
 app.config["AUTOSAVE"] = None      # set when the tool is started, so tests never touch your saved work
 lock = threading.RLock()
 

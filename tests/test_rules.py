@@ -220,6 +220,12 @@ class Server(unittest.TestCase):
                 self.assertEqual(answer.status_code, 400)
                 self.assertTrue(answer.get_json()["error"])
 
+    def test_other_host_names_are_refused(self):
+        for host in ("evil.example", "localhost.evil.example"):
+            self.assertEqual(self.web.get("/api/state", headers={"Host": host}).status_code, 400)
+        for host in ("127.0.0.1:5000", "localhost:5001"):
+            self.assertEqual(self.web.get("/api/state", headers={"Host": host}).status_code, 200)
+
     def test_log_keeps_names_and_rule_changes(self):
         self.post("/api/fix", {"id": "OI-019", "email": "felix@cedar.example"})
         log = self.post("/api/settings", {"gap_days": 10}).get_json()["log"]

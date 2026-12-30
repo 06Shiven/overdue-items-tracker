@@ -11,6 +11,7 @@ import socket
 import sys
 import threading
 import time
+from contextlib import suppress
 from dataclasses import asdict
 from datetime import date
 from functools import wraps
@@ -152,6 +153,10 @@ def save() -> None:
         state.save_failed = True
 
 
+def damaged_copy() -> Path:
+    return app.config["AUTOSAVE"].with_suffix(".damaged.json")
+
+
 def restore() -> bool:
     path = app.config["AUTOSAVE"]
     if path is None or not path.exists():
@@ -160,7 +165,9 @@ def restore() -> bool:
         saved = json.loads(path.read_text(encoding="utf-8"))
         unpack(saved["work"], base64.b64decode(saved["raw"]))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return False               # unreadable, so start empty
+        with suppress(OSError):    # start empty, but don't let the next save replace work that might be rescued
+            os.replace(path, damaged_copy())
+        return False
     return True
 
 
@@ -241,6 +248,7 @@ def reset():
         if app.config["AUTOSAVE"]:
             try:
                 app.config["AUTOSAVE"].unlink(missing_ok=True)
+                damaged_copy().unlink(missing_ok=True)
             except OSError:
                 raise Problem("The saved work couldn't be deleted. Try again.", 500) from None
         state.book, state.filename, state.drafts, state.log, state.skipped = None, "", {}, [], set()
@@ -550,6 +558,8 @@ def main() -> None:
     app.config["AUTOSAVE"] = ROOT / "autosave.json"
     if restore():
         print("\n  Picked up where you left off. Use Start over on the page to clear it.")
+    elif damaged_copy().exists():
+        print(f"\n  Your saved work couldn't be read, so the tool starts empty. The file was kept as {damaged_copy().name}.")
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     server = make_server("127.0.0.1", port, app, threaded=True)
     print(f"\n  Outstanding Items Chaser is running. Open http://127.0.0.1:{port} in your browser.")

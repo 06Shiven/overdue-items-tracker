@@ -246,6 +246,17 @@ class Server(unittest.TestCase):
             (Path(folder) / "autosave.json").write_text("{broken", encoding="utf-8")
             self.assertFalse(server.restore())
 
+    def test_a_damaged_autosave_is_kept_until_start_over(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(server.app.config, AUTOSAVE=Path(folder) / "autosave.json"):
+            saved, damaged = Path(folder) / "autosave.json", Path(folder) / "autosave.damaged.json"
+            saved.write_text("{broken", encoding="utf-8")
+            self.assertFalse(server.restore())
+            self.post("/api/load?sample=1", {})
+            self.assertEqual(damaged.read_text(encoding="utf-8"), "{broken")
+            self.assertTrue(server.restore())
+            self.post("/api/reset", {})
+            self.assertEqual(list(Path(folder).iterdir()), [])
+
     def test_undo_takes_back_each_decision(self):
         mail = "tara.nguyen@ourcompany.example"
         draft = self.post("/api/draft", {"email": mail}).get_json()["drafts"][mail]

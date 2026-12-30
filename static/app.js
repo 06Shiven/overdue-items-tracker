@@ -356,16 +356,16 @@ function checkNotes(draft, plan) {
   const notes = [];
   if (!draft.ai) notes.push(h("div", { class: "note warn" }, h("b", {}, "This is a plain template, not AI. "), !data.ai_key ? `No AI key is set. ${NO_KEY}` : data.ai_off ? "AI is turned off, so the tool filled in the facts itself." : "No AI model gave a draft that passed, so the tool filled in the facts itself."));
   if (draft.problems.length) notes.push(h("div", { class: "note bad" }, h("b", {}, "The checks found problems"), h("ul", {}, ...draft.problems.map(p => h("li", {}, p)))));
-  else notes.push(h("div", { class: "note good" }, h("b", {}, "Fact checks passed. "), `Items, due dates, names, copies, tone and deadlines match the register. ${draft.edited ? "Edited by you" : "Written by " + draft.model}.`));
+  else notes.push(h("div", { class: "note good" }, h("b", {}, "Fact checks passed. "), `Items, due dates, names, copies, tone and deadlines match the register. ${draft.edited ? "Edited by you" : draft.ai ? "Written by AI" : "Filled in from the template"}.`));
   const review = draft.review;
-  if (review.unsupported.length) notes.push(h("div", { class: "note warn" }, h("b", {}, `A second AI (${review.model}) questions this:`), h("ul", {}, ...review.unsupported.map(u => h("li", {}, `“${u.quote}” ${u.reason}`)))));
-  else if (review.ran) notes.push(h("p", { class: "soft small" }, `A second AI (${review.model}) found nothing unsupported.`));
+  if (review.unsupported.length) notes.push(h("div", { class: "note warn" }, h("b", {}, "A second AI questions this:"), h("ul", {}, ...review.unsupported.map(u => h("li", {}, `“${u.quote}” ${u.reason}`)))));
+  else if (review.ran) notes.push(h("p", { class: "soft small" }, "A second, different AI model found nothing unsupported."));
   else if (aiOn() && (draft.ai || draft.edited)) notes.push(h("div", { class: "row" },
     h("span", { class: "soft small" }, draft.edited ? "The second AI hasn't read your edits." : "The second AI was busy, so it hasn't read this. The fact checks above did run."),
     button(reviewing.has(keyOf(plan)) ? "Reading…" : "Ask the second AI", () => secondCheck(plan), "light small", reviewing.has(keyOf(plan)))));
   const caught = draft.history.filter(x => x.result === "rejected");
   if (caught.length) notes.push(h("details", {}, h("summary", {}, `${plural(caught.length, "earlier draft")} rejected by the checks`),
-    ...caught.map(x => h("div", { class: "note bad", style: "margin-top:8px" }, h("b", {}, x.model), h("ul", {}, ...x.problems.map(p => h("li", {}, p))), h("pre", {}, `${x.subject}\n\n${x.body}`)))));
+    ...caught.map(x => h("div", { class: "note bad", style: "margin-top:8px" }, h("b", {}, "The checks said:"), h("ul", {}, ...x.problems.map(p => h("li", {}, p))), h("pre", {}, `${x.subject}\n\n${x.body}`)))));
   return notes;
 }
 function escalationForm(plan) {
@@ -379,7 +379,7 @@ function compareSide(n) {
     ...data.plans.map(p => h("option", { value: keyOf(p) }, `${p.to_name} (${STAGES[p.stage][0]})`)));
   pick.value = keyOf(plan);
   return h("div", { class: "sheet" }, pick, h("div", {}, chip(plan.stage)), headerLines(plan),
-    ...(draft ? [h("h3", {}, draft.subject), h("div", { class: "letter" }, draft.body), h("p", { class: "soft small" }, `Written by ${draft.model}`)]
+    ...(draft ? [h("h3", {}, draft.subject), h("div", { class: "letter" }, draft.body), h("p", { class: "soft small" }, draft.edited ? "Edited by you" : draft.ai ? "Written by AI" : "Template, not AI")]
       : [busy.has(keyOf(plan)) ? h("p", { class: "note" }, "Writing…") : button(aiOn() ? "Draft with AI" : "Draft from the template", () => draftOne(plan))]));
 }
 
@@ -455,7 +455,7 @@ function replyResult() {
           }, "small"), button("Ignore", () => { u.done = "Ignored."; render(); }, "light small")));
     }),
     r.rejected.length ? h("div", { class: "note bad" }, h("b", {}, "Blocked by the checks"), h("ul", {}, ...r.rejected.map(x => h("li", {}, x.why)))) : null,
-    h("p", { class: "soft small" }, `Read by ${r.model}`)].filter(Boolean);
+    h("p", { class: "soft small" }, "Suggested by AI. Nothing changes until you accept it.")].filter(Boolean);
 }
 
 // ---------- log ----------

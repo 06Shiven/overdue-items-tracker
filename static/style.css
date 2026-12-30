@@ -105,6 +105,7 @@ table.narrow { min-width: 0; max-width: 780px; }
 
 .forms { display: grid; gap: 12px; align-content: start; }
 .stages { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 22px; }
+.hold-note { margin: -10px 0 22px; }
 .stages button { font: inherit; color: inherit; text-align: left; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; cursor: pointer;
   display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 .stages button:hover { border-color: var(--blue); } .stages button[aria-pressed=true] { border-color: var(--blue); box-shadow: inset 0 0 0 1px var(--blue); background: #e5eef7; }

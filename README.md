@@ -74,7 +74,7 @@ The app works without a key, using a plain template that is labelled "not AI". T
 | Nobody to escalate to | Firm email that copies no one, and a warning |
 | No email address | Held for a person, with the note on file |
 | No due date | Not called overdue; asks for a date |
-| Due before it was requested | Held until a person checks the date |
+| Due before it was requested | Held until a person checks the date; days late shows as unclear |
 | Items requested by two people | Sent from the person with the most urgent item, with a warning |
 
 ### Files

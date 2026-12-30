@@ -169,11 +169,21 @@ function overdueView() {
     h("div", { class: "bar" }, h("h2", {}, "What's overdue"), h("div", { class: "switch" }, pick("person", "By person"), pick("project", "By project"))),
     settingsBox(),
     ...data.warnings.map(w => h("p", { class: "note warn" }, w)),
-    stageCounts(),
+    stageCounts(), holdNote(),
     h("div", { class: "find" }, h("label", { for: "search" }, "Search", search),
       choose("step", "Next step", "step", [["", "All"], ...Object.entries(STAGES).map(([value, [text]]) => [value, text])]),
       choose("sort", "Sort by", "sort", [["late", "Most days late"], ["name", "Name"], ["count", "Most items"], ["high", "High priority first"]])),
     box];
+}
+// A due date the rules question, such as one before the request. Days late can't be trusted until a person checks it.
+const doubtful = i => !!i.due && i.holds.some(x => x.kind === "due");
+const daysLate = i => doubtful(i) ? 0 : i.days_overdue;
+// The Needs a person tab counts items that aren't overdue too, so say where the extra ones come from.
+function holdNote() {
+  const held = data.items.filter(i => i.holds.length), extra = held.filter(i => !i.overdue), late = held.length - extra.length;
+  if (!extra.length) return null;
+  const why = extra.length > 1 ? `${extra.length} items that aren't counted as overdue` : `${extra[0].id}, which ${extra[0].due ? "isn't overdue" : "has no due date, so it can't be counted as overdue"}`;
+  return h("p", { class: "soft hold-note" }, `Needs a person (${held.length}) is ${late ? `the ${late} on hold here plus ` : ""}${why}.`);
 }
 // Counts every overdue item under the stage the rules give it, including items held back for a person.
 function stageCounts() {
@@ -192,7 +202,7 @@ function overdueList() {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(item);
   }
-  const latest = list => Math.max(...list.map(i => i.days_overdue)), high = list => list.filter(i => i.priority.toLowerCase() === "high").length;
+  const latest = list => Math.max(...list.map(daysLate)), high = list => list.filter(i => i.priority.toLowerCase() === "high").length;
   const byName = (a, b) => a[0].localeCompare(b[0]), order = { late: (a, b) => latest(b[1]) - latest(a[1]) || byName(a, b), name: byName,
     count: (a, b) => b[1].length - a[1].length || byName(a, b), high: (a, b) => high(b[1]) - high(a[1]) || latest(b[1]) - latest(a[1]) };
   const sorted = [...groups].sort(order[find.sort]), soon = find.step ? [] : data.items.filter(i => i.due_soon && matches(i));
@@ -203,7 +213,7 @@ function overdueList() {
   ];
 }
 function overdueGroup(name, items) {
-  items.sort((a, b) => b.days_overdue - a.days_overdue);
+  items.sort((a, b) => daysLate(b) - daysLate(a));
   const plan = groupBy === "person" && data.plans.find(p => p.items.some(x => items.some(i => i.id === x.id)));
   return h("section", { class: "group" },
     h("div", { class: "bar" }, h("h3", {}, name, groupBy === "person" ? h("span", { class: "soft small" }, `  ${items[0].organisation}`) : null),
@@ -217,8 +227,9 @@ function itemTable(items, soon) {
     h("thead", {}, h("tr", {}, ...head.map((t, n) => h("th", { hidden: soon && (n === 3 || n === 4) }, t)))),
     h("tbody", {}, ...items.map(i => h("tr", {},
       h("td", {}, i.title, h("div", { class: "soft small" }, i.id, i.priority.toLowerCase() === "high" ? h("b", { class: "high" }, "High priority") : null)),
-      h("td", { "data-label": head[1] }, groupBy === "person" && !soon ? i.project : i.owed_by), h("td", { class: "num", "data-label": "Due" }, day(i.due)),
-      h("td", { class: "num", "data-label": "Days late", hidden: soon }, soon ? "" : String(i.days_overdue)),
+      h("td", { "data-label": head[1] }, groupBy === "person" && !soon ? i.project : i.owed_by), h("td", { class: "num", "data-label": "Due" }, day(i.due),
+        doubtful(i) ? h("div", { class: "soft small" }, i.requested && i.due < i.requested ? `Looks wrong: requested ${day(i.requested)}` : "Looks wrong") : null),
+      h("td", { class: "num", "data-label": "Days late", hidden: soon }, soon ? "" : doubtful(i) ? "Unclear" : String(i.days_overdue)),
       h("td", { "data-label": "Next step", hidden: soon }, i.stage ? chip(i.stage) : "", i.next_reminder ? h("div", { class: "soft small" }, `until ${day(i.next_reminder)}`) : null,
         i.stage === "Needs a person" && i.rule_stage ? h("div", { class: "soft small" }, `then ${i.rule_stage}`) : null),
       h("td", { "data-label": "Holding up" }, i.blocking || h("span", { class: "soft" }, "Not given")),
